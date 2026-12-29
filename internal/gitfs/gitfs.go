@@ -15,6 +15,7 @@ import (
 	gitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/storer"
 )
 
 // Repo is the Git repository holding a project.
@@ -153,6 +154,51 @@ func (g *Repo) FS(c plumbing.Hash) (fs.FS, error) {
 		return nil
 	})
 	return out, err
+}
+
+// History calls found with the files of the project folder dir as of each
+// commit from HEAD, newest first, until it returns true.
+func (g *Repo) History(dir string, found func(fs.FS) bool) error {
+	head, err := g.Head()
+	if err != nil {
+		return err
+	}
+	log, err := g.r.Log(&git.LogOptions{From: head, Order: git.LogOrderCommitterTime})
+	if err != nil {
+		return err
+	}
+	seen := map[plumbing.Hash]bool{}
+	err = log.ForEach(func(c *object.Commit) error {
+		root, err := c.Tree()
+		if err != nil {
+			return err
+		}
+		tree, err := root.Tree(path.Join(g.Rel, dir))
+		if errors.Is(err, object.ErrDirectoryNotFound) {
+			return nil
+		}
+		if err != nil || seen[tree.Hash] {
+			return err
+		}
+		seen[tree.Hash] = true
+		out := fstest.MapFS{}
+		err = tree.Files().ForEach(func(f *object.File) error {
+			text, err := f.Contents()
+			out[path.Join(dir, f.Name)] = &fstest.MapFile{Data: []byte(text), Mode: 0o644}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if found(out) {
+			return storer.ErrStop
+		}
+		return nil
+	})
+	if errors.Is(err, plumbing.ErrObjectNotFound) {
+		return nil
+	}
+	return err
 }
 
 // User returns the configured user.name (or "").

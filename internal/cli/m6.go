@@ -40,7 +40,7 @@ func initCmd(g *globals) *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&o.Name, "name", "", "project name (default: the directory name)")
-	c.Flags().StringVar(&o.CI, "ci", "none", "CI template: github, gitlab or none")
+	c.Flags().StringVar(&o.CI, "ci", "none", "CI template: github, gitlab, bitbucket, script or none")
 	c.Flags().StringVar(&o.Hooks, "hooks", "none", "pre-push hook: git, lefthook or none")
 	c.Flags().StringVar(&agents, "agents", "none", "agent rules: claude,cursor,codex or none")
 	return c
@@ -76,8 +76,9 @@ func hooksCmd(g *globals) *cobra.Command {
 
 func ciCmd(g *globals) *cobra.Command {
 	c := &cobra.Command{Use: "ci", Short: "CI templates"}
-	c.AddCommand(&cobra.Command{
-		Use:   "init <github|gitlab>",
+	var release bool
+	install := &cobra.Command{
+		Use:   "init <github|gitlab|bitbucket|script>",
 		Short: "Add or regenerate the CI template",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -86,13 +87,15 @@ func ciCmd(g *globals) *cobra.Command {
 			if p == nil {
 				return err
 			}
-			path, errs := p.InstallCI(args[0])
+			path, errs := p.InstallCI(args[0], release)
 			if len(errs) > 0 {
 				return fail(o, errs)
 			}
 			return o.done(map[string]string{"file": path}, nil, false, func(w io.Writer) { fprintf(w, "wrote %s\n", path) }, "")
 		},
-	})
+	}
+	install.Flags().BoolVar(&release, "release", false, "github: add the release workflow for tags <profile>/<x.y.z>")
+	c.AddCommand(install)
 	return c
 }
 

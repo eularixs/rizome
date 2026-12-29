@@ -43,6 +43,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		planCmd(g), applyCmd(g), statusCmd(g), pullCmd(g), forceCmd(g), hashesCmd(g),
 		resolveCmd(g), versionCmd(g), diffCmd(g), bundleCmd(g), keygenCmd(g),
 		initCmd(g), hooksCmd(g), ciCmd(g), renderCmd(g), prCommentCmd(g), scratchCmd(g),
+		featureCmd(g), matrixCmd(g), profileCmd(g), skillsCmd(g),
 	} {
 		root.AddCommand(c)
 	}
