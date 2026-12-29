@@ -168,7 +168,7 @@ Jangan dijanjikan dulu ke calon pengguna:
 - Database selain PostgreSQL. Tes integrasinya berjalan di Postgres 14 dan 18.
 - Migrasi isi data, seeder, dan backfill. Rizome hanya mengurus schema.
 - Down migration otomatis. Kembali ke versi lama dilakukan lewat plan biasa, dan data yang sudah terhapus tidak kembali.
-- **Ganti nama tabel atau kolom tanpa kehilangan data (`renamed-from`, P0).** Sebelum fitur ini ada, rename terbaca sebagai hapus lalu buat baru. Plan memberi tanda `DELETES_DATA`, dan data lama hilang kalau disetujui.
+- Rename otomatis. Ganti nama tabel atau kolom mempertahankan data hanya kalau ditandai `@rizome:renamed-from`. Tanpa tanda itu, plan menghapus yang lama dan memberi peringatan `DELETES_DATA`.
 - Pemeriksaan data sebelum perubahan (`assert`, P1).
 - Penulisan ulang tabel besar secara bertahap tanpa mengunci (expand/contract).
 
