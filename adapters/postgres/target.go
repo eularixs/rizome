@@ -181,6 +181,17 @@ func (s *Session) Execute(ctx context.Context, p *Plan, rec Record, o ExecuteOpt
 	if _, err := s.Conn.ExecContext(ctx, stateDDL); err != nil {
 		return fmt.Errorf("create %s: %w", StateSchema, err)
 	}
+	kept := "nothing was changed: the transaction rolled back"
+	for _, st := range p.Steps {
+		if !st.Before {
+			continue
+		}
+		if err := s.runBefore(ctx, st, rec, o); err != nil {
+			s.audit(ctx, rec, "failed: "+err.Error())
+			return err
+		}
+		kept = "the transaction rolled back; the new enum labels added before it stay"
+	}
 	tx, err := s.Conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -188,13 +199,15 @@ func (s *Session) Execute(ctx context.Context, p *Plan, rec Record, o ExecuteOpt
 	defer tx.Rollback()
 	var online []Step
 	for _, st := range p.Steps {
-		if st.Online {
+		switch {
+		case st.Before:
+		case st.Online:
 			online = append(online, st)
-			continue
-		}
-		for _, q := range st.Statements {
-			if _, err := tx.ExecContext(ctx, q); err != nil {
-				return fmt.Errorf("%s: %w (nothing was changed: the transaction rolled back)", firstLine(q), err)
+		default:
+			for _, q := range st.Statements {
+				if _, err := tx.ExecContext(ctx, q); err != nil {
+					return fmt.Errorf("%s: %w (%s)", firstLine(q), err, kept)
+				}
 			}
 		}
 	}
@@ -226,6 +239,22 @@ func (s *Session) Execute(ctx context.Context, p *Plan, rec Record, o ExecuteOpt
 		}
 	}
 	return nil
+}
+
+func (s *Session) runBefore(ctx context.Context, st Step, rec Record, o ExecuteOptions) error {
+	for _, q := range st.Statements {
+		if _, err := s.Conn.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("%s: %w", st.Node, err)
+		}
+	}
+	if rec.Hashes[st.Node] == "" {
+		return nil
+	}
+	cat, err := ReadCatalog(ctx, s.db, o.Declared)
+	if err != nil {
+		return err
+	}
+	return upsert(ctx, s.Conn, cat, rec, st.Node)
 }
 
 // dbOf returns the pool behind a session (for reads after commit).

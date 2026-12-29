@@ -156,7 +156,32 @@ func (c *Catalog) renderNode(id string, keep func(string) bool, ann Annotations)
 	case c.Indexes[id] != nil:
 		ix := c.Indexes[id]
 		t := c.Tables[ix.Table]
-		return Stmt{Kind: model.KindIndex, Main: id, Nodes: []string{id}, SQL: head + ix.Def, File: inSchema(t.Schema, "tables/"+t.Name+".sql")}, true
+		file := ""
+		if t != nil {
+			file = inSchema(t.Schema, "tables/"+t.Name+".sql")
+		} else {
+			mv := c.Matviews[ix.Table]
+			file = inSchema(mv.Schema, "matviews/"+mv.Name+".sql")
+		}
+		return Stmt{Kind: model.KindIndex, Main: id, Nodes: []string{id}, SQL: head + ix.Def, File: file}, true
+	case c.Matviews[id] != nil:
+		v := c.Matviews[id]
+		sql := "CREATE MATERIALIZED VIEW " + qname(v.Schema, v.Name)
+		if v.Options != "" {
+			sql += " WITH (" + v.Options + ")"
+		}
+		sql += " AS\n" + v.Query
+		return Stmt{Kind: model.KindMatview, Main: id, Nodes: []string{id}, SQL: head + sql, File: inSchema(v.Schema, "matviews/"+v.Name+".sql")}, true
+	case c.Enums[id] != nil:
+		e := c.Enums[id]
+		return Stmt{Kind: model.KindEnum, Main: id, Nodes: []string{id}, SQL: head + e.createSQL(), File: inSchema(e.Schema, "types/"+e.Name+".sql")}, true
+	case c.Domains[id] != nil:
+		d := c.Domains[id]
+		return Stmt{Kind: model.KindDomain, Main: id, Nodes: []string{id}, SQL: head + d.createSQL(), File: inSchema(d.Schema, "domains/"+d.Name+".sql")}, true
+	case c.Seqs[id] != nil:
+		s := c.Seqs[id]
+		sql := "CREATE SEQUENCE " + qname(s.Schema, s.Name) + s.optionsSQL()
+		return Stmt{Kind: model.KindSequence, Main: id, Nodes: []string{id}, SQL: head + sql, File: inSchema(s.Schema, "sequences/"+s.Name+".sql")}, true
 	case c.Views[id] != nil:
 		v := c.Views[id]
 		sql := "CREATE VIEW " + qname(v.Schema, v.Name)
@@ -168,11 +193,16 @@ func (c *Catalog) renderNode(id string, keep func(string) bool, ann Annotations)
 	case c.Functions[id] != nil:
 		f := c.Functions[id]
 		def := strings.TrimSpace(f.Def)
-		def = strings.Replace(def, "CREATE OR REPLACE FUNCTION public.", "CREATE FUNCTION ", 1)
-		def = strings.Replace(def, "CREATE OR REPLACE FUNCTION ", "CREATE FUNCTION ", 1)
-		name, _, _ := strings.Cut(id, "(")
-		schema, name, _ := strings.Cut(strings.TrimPrefix(name, "function:"), ".")
-		return Stmt{Kind: model.KindFunction, Main: id, Nodes: []string{id}, SQL: head + def, File: inSchema(schema, "functions/"+name+".sql")}, true
+		kw := f.keyword()
+		def = strings.Replace(def, "CREATE OR REPLACE "+kw+" public.", "CREATE "+kw+" ", 1)
+		def = strings.Replace(def, "CREATE OR REPLACE "+kw+" ", "CREATE "+kw+" ", 1)
+		kind, dir := model.KindFunction, "functions/"
+		if kw == "PROCEDURE" {
+			kind, dir = model.KindProcedure, "procedures/"
+		}
+		name, _, _ := strings.Cut(f.signature(), "(")
+		schema, name, _ := strings.Cut(name, ".")
+		return Stmt{Kind: kind, Main: id, Nodes: []string{id}, SQL: head + def, File: inSchema(schema, dir+name+".sql")}, true
 	case c.Triggers[id] != nil:
 		tg := c.Triggers[id]
 		t := c.Tables[tg.Table]

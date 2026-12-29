@@ -19,6 +19,7 @@ func Prune(ctx context.Context, db *sql.DB, declared Declared, keep func(string)
 		return err
 	}
 	dropped := map[string]bool{}
+	var pending [][2]string
 	for i := len(order) - 1; i >= 0; i-- {
 		id := order[i]
 		if keep(id) {
@@ -43,10 +44,22 @@ func Prune(ctx context.Context, db *sql.DB, declared Declared, keep func(string)
 				stmt = "ALTER TABLE " + qname(t.Schema, t.Name) + " DROP CONSTRAINT " + QuoteIdent(sub)
 			}
 		}
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("prune %s: %w", id, err)
-		}
+		pending = append(pending, [2]string{id, stmt})
 		dropped[id] = true
+	}
+	for len(pending) > 0 {
+		var next [][2]string
+		var last error
+		for _, p := range pending {
+			if _, err := db.ExecContext(ctx, p[1]); err != nil {
+				next = append(next, p)
+				last = fmt.Errorf("prune %s: %w", p[0], err)
+			}
+		}
+		if len(next) == len(pending) {
+			return last
+		}
+		pending = next
 	}
 	return nil
 }

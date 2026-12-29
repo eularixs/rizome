@@ -169,7 +169,7 @@ func describe(k model.Kind, a, b *TreeNode) string {
 			parts = append(parts, "identity/generated/collation changed")
 		}
 	}
-	if k == model.KindFunction {
+	if k == model.KindFunction || k == model.KindProcedure {
 		if x["def"] == y["def"] {
 			return "privileges changed"
 		}
@@ -178,7 +178,7 @@ func describe(k model.Kind, a, b *TreeNode) string {
 		}
 		return "signature changed"
 	}
-	if k == model.KindView && fmt.Sprint(x["columns"]) != fmt.Sprint(y["columns"]) {
+	if (k == model.KindView || k == model.KindMatview) && fmt.Sprint(x["columns"]) != fmt.Sprint(y["columns"]) {
 		return "columns changed"
 	}
 	if len(parts) == 0 {

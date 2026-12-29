@@ -45,6 +45,7 @@ func ParseDir(fsys fs.FS, dir string) (*model.Schema, error) {
 			}
 		}
 	}
+	adoptMatviewIndexes(s)
 	errs = append(errs, CheckGrants(s)...)
 	errs = append(errs, s.CheckRenames()...)
 	if len(errs) > 0 {
@@ -58,7 +59,10 @@ func ParseDir(fsys fs.FS, dir string) (*model.Schema, error) {
 func CheckGrants(s *model.Schema) model.Errors {
 	var errs model.Errors
 	for _, g := range s.Grants {
-		for _, id := range g.Grant.Targets {
+		for i, id := range g.Grant.Targets {
+			if proc := "procedure:" + strings.TrimPrefix(id, "function:"); s.Nodes[id] == nil && s.Nodes[proc] != nil {
+				g.Grant.Targets[i], id = proc, proc
+			}
 			if s.Nodes[id] == nil {
 				errs = append(errs, &model.Error{Code: CodeUnknownTarget, Node: id, Pos: g.Pos,
 					Msg: "privileges are set on a function the schema does not declare",
@@ -215,7 +219,22 @@ func (p *parser) statement(all []token, anns []model.Annotation) *model.Statemen
 		n = p.view(c)
 	case c.peek().is("function"):
 		c.next()
-		n = p.function(c)
+		n = p.routine(c, model.KindFunction)
+	case c.peek().is("procedure"):
+		c.next()
+		n = p.routine(c, model.KindProcedure)
+	case c.peek().is("type"):
+		c.next()
+		n = p.enum(c)
+	case c.peek().is("domain"):
+		c.next()
+		n = p.named(c, model.KindDomain, "domain")
+	case c.peek().is("sequence"):
+		c.next()
+		n = p.sequence(c)
+	case c.peek().is("materialized"):
+		c.next()
+		n = p.matview(c)
 	case c.peek().is("trigger") || c.peek().is("constraint"):
 		n = p.trigger(c)
 	case c.peek().is("extension"):

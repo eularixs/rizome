@@ -15,7 +15,8 @@ import (
 type Step struct {
 	Online     bool     `json:"online"`         // runs outside the transaction
 	Node       string   `json:"node,omitempty"` // online steps: the index node
-	Statements []string `json:"statements"`     // without trailing semicolons
+	Before     bool     `json:"before,omitempty"`
+	Statements []string `json:"statements"` // without trailing semicolons
 	Hazards    []string `json:"hazards,omitempty"`
 }
 
@@ -49,7 +50,11 @@ func (p *Plan) SQL() string {
 	n := len(p.Steps)
 	for i, s := range p.Steps {
 		if s.Online {
-			fmt.Fprintf(&b, "-- step %d of %d · outside transaction (@rizome:online)\n", i+1, n)
+			why := "@rizome:online"
+			if s.Before {
+				why = "new enum labels"
+			}
+			fmt.Fprintf(&b, "-- step %d of %d · outside transaction (%s)\n", i+1, n, why)
 			for _, st := range s.Statements {
 				b.WriteString(st + ";\n")
 			}
@@ -74,6 +79,7 @@ var (
 	createIndexRe = regexp.MustCompile(`(?is)^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+(CONCURRENTLY\s+)?(IF NOT EXISTS\s+)?("?[^\s"]+"?(\."?[^\s"]+"?)?)\s+ON\s+(?:ONLY\s+)?("?[^\s"(]+"?(\."?[^\s"(]+"?)?)`)
 	extUpdateRe   = regexp.MustCompile(`(?is)^\s*ALTER\s+EXTENSION\s+\S+\s+UPDATE`)
 	extVersionRe  = regexp.MustCompile(`(?i)^(\s*CREATE\s+EXTENSION\s.*?)\s+VERSION\s+"[^"]*"`)
+	typeRe        = regexp.MustCompile(`(?i)^(CREATE|ALTER|DROP)\s+TYPE\s`)
 )
 
 // MakePlan plans from -> to. from must be a scratch database holding the
@@ -103,12 +109,23 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 		}
 	}
 
+	kinds, errs := diffKinds(fromCat, toCat)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+
 	// Pass 1 (AP-4): drop dependents of nodes whose interface changes or
 	// that go away; pass 2 recreates them.
 	var changed []string
+	dropSet := map[string]bool{}
 	for id, n := range fromCat.Graph.Nodes {
-		if m := toCat.Graph.Nodes[id]; m == nil || string(m.Iface) != string(n.Iface) {
+		m := toCat.Graph.Nodes[id]
+		rebuilt := m != nil && n.Kind == model.KindMatview && string(m.Def) != string(n.Def)
+		if m == nil || string(m.Iface) != string(n.Iface) || rebuilt {
 			changed = append(changed, id)
+		}
+		if rebuilt {
+			dropSet[id] = true
 		}
 	}
 	slices.Sort(changed)
@@ -116,22 +133,32 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	if err != nil {
 		return nil, fail(err)
 	}
-	dropSet := map[string]bool{}
 	var deps []string
 	for _, id := range changed {
 		deps = append(deps, fromCat.Graph.Dependents(id)...)
 	}
 	for _, id := range deps {
 		switch fromCat.Graph.Nodes[id].Kind {
-		case model.KindView, model.KindTrigger:
+		case model.KindView, model.KindTrigger, model.KindMatview:
 			dropSet[id] = true
 		case model.KindIndex:
 			// Postgres would rebuild it inside the transaction; an online
 			// index is dropped there and rebuilt CONCURRENTLY afterwards.
-			dropSet[id] = online[id]
-		case model.KindFunction:
+			dropSet[id] = dropSet[id] || online[id]
+		case model.KindFunction, model.KindProcedure:
 			if fromCat.Functions[id].Lang == "sql" {
 				dropSet[id] = true
+			}
+		}
+	}
+	enumDeps := map[string]bool{}
+	for _, id := range kinds.replaced {
+		for _, d := range fromCat.Graph.Dependents(id) {
+			enumDeps[d] = true
+			switch fromCat.Graph.Nodes[d].Kind {
+			case model.KindView, model.KindTrigger, model.KindMatview, model.KindIndex, model.KindFunction, model.KindProcedure,
+				model.KindFK, model.KindConstraint:
+				dropSet[d] = true
 			}
 		}
 	}
@@ -142,6 +169,12 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 			continue
 		}
 		stmt := fromCat.dropSQL(id)
+		if stmt == "" {
+			stmt = fromCat.dropConstraintSQL(id)
+		}
+		if stmt == "" {
+			continue
+		}
 		if _, err := from.DB.ExecContext(ctx, stmt); err != nil {
 			return nil, fail(fmt.Errorf("drop dependent %s: %w", id, err))
 		}
@@ -149,6 +182,45 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 		p.Dropped = append(p.Dropped, id)
 	}
 	slices.Sort(p.Dropped)
+
+	pre := func(q string) error {
+		if _, err := from.DB.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("%s: %w", firstLine(q), err)
+		}
+		return nil
+	}
+	for _, s := range kinds.labels {
+		for _, q := range s.Statements {
+			if err := pre(q); err != nil {
+				return nil, fail(err)
+			}
+		}
+	}
+	var oldTypes []string
+	if len(kinds.replaced) > 0 {
+		stmts := fromCat.releaseColumns(enumDeps)
+		for _, q := range stmts {
+			if err := pre(q); err != nil {
+				return nil, fail(err)
+			}
+		}
+		p.Steps[0].Statements = append(p.Steps[0].Statements, stmts...)
+		for _, id := range kinds.replaced {
+			stmts, dropOld, err := replaceEnum(ctx, from.DB, fromCat, toCat, id)
+			if err != nil {
+				return nil, fail(err)
+			}
+			for _, q := range stmts {
+				if err := pre(q); err != nil {
+					return nil, fail(err)
+				}
+			}
+			p.Steps[0].Statements = append(p.Steps[0].Statements, stmts...)
+			oldTypes = append(oldTypes, dropOld)
+		}
+	}
+	ran := len(p.Steps[0].Statements)
+	p.Steps[0].Statements = append(p.Steps[0].Statements, kinds.creates...)
 
 	schemas := map[string]bool{DefaultSchema: true}
 	for _, c := range []*Catalog{fromCat, toCat} {
@@ -175,13 +247,22 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 		if extUpdateRe.MatchString(ddl) {
 			continue // extension versions follow the server, not the schema
 		}
+		if typeRe.MatchString(ddl) {
+			continue
+		}
 		ddl = extVersionRe.ReplaceAllString(ddl, "$1")
+		if strings.HasPrefix(ddl, "CREATE MATERIALIZED VIEW") {
+			ddl = strings.TrimSuffix(ddl, "\nWITH NO DATA")
+		}
 		var hz []string
 		m := createIndexRe.FindStringSubmatch(ddl)
 		goesOnline := m != nil && online[indexID(m[4], m[6])]
 		for _, h := range s.Hazards {
 			if goesOnline && h.Type == "ACQUIRES_SHARE_LOCK" {
 				continue // built CONCURRENTLY instead
+			}
+			if h.Type == "HAS_UNTRACKABLE_DEPENDENCIES" && strings.HasPrefix(ddl, "CREATE SEQUENCE") {
+				continue
 			}
 			hz = append(hz, h.Type)
 			addHazard(Hazard{Type: h.Type, Message: h.Message})
@@ -202,9 +283,24 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 		p.Steps[0].Statements = append(p.Steps[0].Statements, ddl)
 		p.Steps[0].Hazards = append(p.Steps[0].Hazards, hz...)
 	}
+	p.Steps[0].Statements = append(append(p.Steps[0].Statements, kinds.drops...), oldTypes...)
+	hazard := func(h Hazard) {
+		p.Steps[0].Hazards = append(p.Steps[0].Hazards, h.Type)
+		addHazard(h)
+	}
+	for _, id := range kinds.replaced {
+		hazard(Hazard{Type: hazardEnumReplaced, Message: id + " loses or reorders labels, so the type is replaced; " +
+			"rows that still hold a removed label make the apply fail and roll back"})
+	}
+	for _, id := range p.Dropped {
+		if toCat.Matviews[id] != nil {
+			hazard(Hazard{Type: "IMPACTS_DATABASE_PERFORMANCE", Message: id + " is dropped and created again, and its query runs during the apply"})
+		}
+	}
 	for _, s := range p.Steps[1:] {
 		if fromCat.Graph.Nodes[s.Node] != nil {
-			addHazard(Hazard{Type: "INDEX_GAP", Message: "queries using " + s.Node + " run without it between step 1 and step " + fmt.Sprint(len(p.Steps))})
+			addHazard(Hazard{Type: "INDEX_GAP", Message: fmt.Sprintf("queries using %s run without it between step %d and step %d",
+				s.Node, len(kinds.labels)+1, len(kinds.labels)+len(p.Steps))})
 		}
 	}
 	if len(p.Steps[0].Statements) == 0 && len(p.Steps) > 1 {
@@ -214,7 +310,7 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	p.Cost = cost(p)
 
 	// Validate: run the plan on the copy and compare every node with the target.
-	if err := p.runOn(ctx, from, len(renamed)+len(p.Dropped)); err != nil {
+	if err := p.runOn(ctx, from, ran); err != nil {
 		return nil, model.Errors{{Code: CodePlanInvalid, Msg: "plan fails on the scratch copy: " + err.Error() + "\n" + p.SQL(),
 			Fix: "update or drop the dependents the error names, then rizome check"}}
 	}
@@ -230,15 +326,15 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 		if a == nil || a.ACL == t.ACL {
 			continue
 		}
-		sig := strings.TrimPrefix(id, "function:")
-		fix = append(fix, "REVOKE ALL ON FUNCTION "+sig+" FROM PUBLIC")
+		on := " ON " + t.keyword() + " " + t.signature()
+		fix = append(fix, "REVOKE ALL"+on+" FROM PUBLIC")
 		for _, e := range a.grants() {
 			if who, _, _ := strings.Cut(e, "="); who != "PUBLIC" {
-				fix = append(fix, "REVOKE ALL ON FUNCTION "+sig+" FROM "+who)
+				fix = append(fix, "REVOKE ALL"+on+" FROM "+who)
 			}
 		}
 		if t.ACL == "" {
-			fix = append(fix, "GRANT EXECUTE ON FUNCTION "+sig+" TO PUBLIC")
+			fix = append(fix, "GRANT EXECUTE"+on+" TO PUBLIC")
 		} else {
 			fix = append(fix, t.grantSQL()[1:]...)
 		}
@@ -261,7 +357,7 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 			return nil, fail(err)
 		}
 	}
-	var errs model.Errors
+	errs = nil
 	for _, id := range toCat.Graph.IDs() {
 		a, want := after.Graph.Nodes[id], toCat.Graph.Nodes[id]
 		if a == nil || string(a.Def) != string(want.Def) {
@@ -277,6 +373,13 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	}
 	if len(errs) > 0 {
 		return nil, errs
+	}
+	if len(kinds.labels) > 0 {
+		if !p.Steps[0].Online && len(p.Steps[0].Statements) == 0 {
+			p.Steps = p.Steps[1:]
+		}
+		p.Steps = append(kinds.labels, p.Steps...)
+		p.Cost = cost(p)
 	}
 	return p, nil
 }
@@ -297,15 +400,22 @@ func indexID(name, table string) string {
 
 func cost(p *Plan) string {
 	var parts []string
-	online := 0
+	online, before := 0, 0
 	for _, s := range p.Steps {
-		if s.Online {
+		switch {
+		case s.Before:
+			before++
+		case s.Online:
 			online++
 		}
+	}
+	if before > 0 {
+		parts = append(parts, fmt.Sprintf("%d enum step(s) before the transaction", before))
 	}
 	switch {
 	case p.Empty():
 		return "nothing to do"
+	case online == 0 && before == len(p.Steps):
 	case online == 0:
 		parts = append(parts, "catalog-only · 1 transaction")
 	default:
@@ -383,7 +493,20 @@ func (c *Catalog) dropSQL(id string) string {
 		t := c.Tables[tg.Table]
 		return "DROP TRIGGER " + QuoteIdent(id[strings.LastIndex(id, ".")+1:]) + " ON " + qname(t.Schema, t.Name)
 	case c.Functions[id] != nil:
-		return "DROP FUNCTION " + strings.TrimPrefix(id, "function:")
+		f := c.Functions[id]
+		return "DROP " + f.keyword() + " " + f.signature()
+	case c.Matviews[id] != nil:
+		v := c.Matviews[id]
+		return "DROP MATERIALIZED VIEW " + qname(v.Schema, v.Name)
+	case c.Enums[id] != nil:
+		e := c.Enums[id]
+		return "DROP TYPE " + qname(e.Schema, e.Name)
+	case c.Domains[id] != nil:
+		d := c.Domains[id]
+		return "DROP DOMAIN " + qname(d.Schema, d.Name)
+	case c.Seqs[id] != nil:
+		s := c.Seqs[id]
+		return "DROP SEQUENCE " + qname(s.Schema, s.Name)
 	case c.Schemas[id] != nil:
 		return "DROP SCHEMA " + QuoteIdent(c.Schemas[id].Name)
 	case c.Indexes[id] != nil:

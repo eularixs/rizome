@@ -25,10 +25,16 @@ const (
 	KindView       Kind = "view"
 	KindFunction   Kind = "function"
 	KindTrigger    Kind = "trigger"
+	KindEnum       Kind = "enum"
+	KindDomain     Kind = "domain"
+	KindSequence   Kind = "sequence"
+	KindMatview    Kind = "matview"
+	KindProcedure  Kind = "procedure"
 )
 
 // Kinds lists every supported kind.
-var Kinds = []Kind{KindSchema, KindExtension, KindTable, KindColumn, KindConstraint, KindFK, KindIndex, KindView, KindFunction, KindTrigger}
+var Kinds = []Kind{KindSchema, KindExtension, KindTable, KindColumn, KindConstraint, KindFK, KindIndex, KindView, KindFunction, KindTrigger,
+	KindEnum, KindDomain, KindSequence, KindMatview, KindProcedure}
 
 // Requirement is a server requirement checked at plan time (@rizome:requires).
 type Requirement struct {

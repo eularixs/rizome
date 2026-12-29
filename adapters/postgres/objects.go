@@ -212,20 +212,6 @@ func (p *parser) extension(c *cursor) *model.Node {
 		Schema: schema, Name: name}
 }
 
-// function: CREATE [OR REPLACE] FUNCTION name(args) ...
-// The ID carries the identity argument types in Postgres's regprocedure
-// spelling, e.g. function:public.f(integer,text).
-func (p *parser) function(c *cursor) *model.Node {
-	id, ok := p.funcSig(c)
-	if !ok {
-		return nil
-	}
-	_, rest, _ := strings.Cut(strings.TrimPrefix(id, "function:"), ".")
-	s := strings.TrimPrefix(id, "function:")
-	s = s[:len(s)-len(rest)-1]
-	return &model.Node{ID: id, Kind: model.KindFunction, Schema: s, Name: rest}
-}
-
 // funcSig reads name(args) and returns the function node ID.
 func (p *parser) funcSig(c *cursor) (string, bool) {
 	s, name, ok := c.qualified()
@@ -273,7 +259,10 @@ func (p *parser) grant(c *cursor, revoke bool) *model.Grant {
 			"manage role membership outside rizome")
 		return nil
 	}
-	if !c.accept("function") && !c.accept("routine") {
+	kind := model.KindFunction
+	if c.accept("procedure") {
+		kind = model.KindProcedure
+	} else if !c.accept("function") && !c.accept("routine") {
 		what := strings.ToUpper(c.peek().val)
 		p.fail(c.peek(), model.CodeUnsupportedStmt, "", verb+" ON "+what+" is not supported in this release; only function privileges are",
 			"remove it, or keep it outside schema/")
@@ -285,7 +274,7 @@ func (p *parser) grant(c *cursor, revoke bool) *model.Grant {
 		if !ok {
 			return nil
 		}
-		g.Targets = append(g.Targets, id)
+		g.Targets = append(g.Targets, string(kind)+strings.TrimPrefix(id, "function"))
 		if !c.punct(",") {
 			break
 		}

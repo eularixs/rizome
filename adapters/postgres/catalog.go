@@ -28,6 +28,10 @@ type Catalog struct {
 	Triggers   map[string]*Trigger
 	Extensions map[string]*Extension
 	Schemas    map[string]*Schema
+	Enums      map[string]*Enum
+	Domains    map[string]*Domain
+	Seqs       map[string]*Sequence
+	Matviews   map[string]*View
 	Major      int
 
 	oids map[objKey]string // catalog object -> node ID
@@ -141,6 +145,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 	var err error
 	c := &Catalog{Graph: graph.New(), Tables: map[string]*Table{}, Indexes: map[string]*Index{}, Views: map[string]*View{},
 		Functions: map[string]*Function{}, Triggers: map[string]*Trigger{}, Extensions: map[string]*Extension{}, Schemas: map[string]*Schema{},
+		Enums: map[string]*Enum{}, Domains: map[string]*Domain{}, Seqs: map[string]*Sequence{}, Matviews: map[string]*View{},
 		oids: map[objKey]string{}}
 	var v int
 	if err := conn.QueryRowContext(ctx, "SELECT current_setting('server_version_num')::int").Scan(&v); err != nil {
@@ -196,22 +201,31 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 		return nil, err
 	}
 
+	if err := c.readTypesAndSequences(q); err != nil {
+		return nil, err
+	}
+
 	// Tables and views.
 	relOID := map[int64]string{}
 	err = q(`SELECT c.oid::bigint, c.relkind::text, n.nspname, c.relname, coalesce(array_to_string(c.reloptions, ','), '')
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind IN ('r', 'v') AND NOT c.relispartition AND `+userSchemas+` AND `+notExtMember("pg_class", "c.oid")+`
+		WHERE c.relkind IN ('r', 'v', 'm') AND NOT c.relispartition AND `+userSchemas+` AND `+notExtMember("pg_class", "c.oid")+`
 		ORDER BY 3, 4`, func(r *sql.Rows) error {
 		var oid int64
 		var kind, schema, name, opts string
 		if err := r.Scan(&oid, &kind, &schema, &name, &opts); err != nil {
 			return err
 		}
-		if kind == "r" {
+		switch kind {
+		case "r":
 			t := &Table{ID: model.ID(model.KindTable, schema, name, ""), Schema: schema, Name: name, Options: opts}
 			c.Tables[t.ID] = t
 			relOID[oid] = t.ID
-		} else {
+		case "m":
+			mv := &View{ID: model.ID(model.KindMatview, schema, name, ""), Schema: schema, Name: name, Options: opts}
+			c.Matviews[mv.ID] = mv
+			relOID[oid] = mv.ID
+		default:
 			vw := &View{ID: model.ID(model.KindView, schema, name, ""), Schema: schema, Name: name, Options: opts}
 			c.Views[vw.ID] = vw
 			relOID[oid] = vw.ID
@@ -240,7 +254,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 			WHERE dp.classid = 'pg_class'::regclass AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid = a.attrelid
 			AND dp.refobjsubid = a.attnum AND dp.deptype = 'a'
 			AND pg_get_expr(d.adbin, d.adrelid) = 'nextval(' || quote_literal(s.oid::regclass::text) || '::regclass)') sq ON true
-		WHERE c.relkind IN ('r', 'v') AND a.attnum > 0 AND NOT a.attisdropped AND `+userSchemas+`
+		WHERE c.relkind IN ('r', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped AND `+userSchemas+`
 		ORDER BY 1, 2`, func(r *sql.Rows) error {
 		var rel int64
 		col := &Column{}
@@ -257,7 +271,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 			}
 			colByNum[rel][col.num] = col
 			c.oids[objKey{"pg_class", rel, col.num}] = col.ID
-		} else if vw := c.Views[owner]; vw != nil {
+		} else if vw := c.view(owner); vw != nil {
 			vw.Columns = append(vw.Columns, [2]string{col.Name, col.Type})
 		}
 		return nil
@@ -324,7 +338,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 	err = q(`SELECT i.indexrelid::bigint, i.indrelid::bigint, n.nspname, ic.relname, pg_get_indexdef(i.indexrelid), i.indisvalid
 		FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_namespace n ON n.oid = ic.relnamespace
 		JOIN pg_class tc ON tc.oid = i.indrelid
-		WHERE tc.relkind = 'r' AND `+userSchemas+`
+		WHERE tc.relkind IN ('r', 'm') AND `+userSchemas+`
 		  AND NOT EXISTS (SELECT 1 FROM pg_constraint co WHERE co.conindid = i.indexrelid AND co.conrelid = i.indrelid AND co.contype IN ('p', 'u', 'x'))
 		ORDER BY 3, 4`, func(r *sql.Rows) error {
 		var oid, rel int64
@@ -333,7 +347,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 		if err := r.Scan(&oid, &rel, &schema, &name, &ix.Def, &ix.Valid); err != nil {
 			return err
 		}
-		if c.Tables[relOID[rel]] == nil {
+		if c.Tables[relOID[rel]] == nil && c.Matviews[relOID[rel]] == nil {
 			return nil
 		}
 		ix.ID = model.ID(model.KindIndex, schema, name, "")
@@ -350,13 +364,13 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 	err = q(`SELECT c.oid::bigint, pg_get_viewdef(c.oid, true), r.oid::bigint
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		JOIN pg_rewrite r ON r.ev_class = c.oid AND r.rulename = '_RETURN'
-		WHERE c.relkind = 'v' AND `+userSchemas, func(r *sql.Rows) error {
+		WHERE c.relkind IN ('v', 'm') AND `+userSchemas, func(r *sql.Rows) error {
 		var oid, rule int64
 		var def string
 		if err := r.Scan(&oid, &def, &rule); err != nil {
 			return err
 		}
-		if vw := c.Views[relOID[oid]]; vw != nil {
+		if vw := c.view(relOID[oid]); vw != nil {
 			vw.Query = strings.TrimSuffix(strings.TrimSpace(def), ";")
 			c.oids[objKey{"pg_rewrite", rule, 0}] = vw.ID
 		}
@@ -369,15 +383,16 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 	// Functions.
 	err = q(`SELECT p.oid::bigint, n.nspname, p.proname,
 		coalesce((SELECT string_agg(format_type(t, NULL), ',' ORDER BY o) FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY u(t, o)), ''),
-		pg_get_functiondef(p.oid), pg_get_function_result(p.oid),
+		pg_get_functiondef(p.oid), coalesce(pg_get_function_result(p.oid), ''), p.prokind::text,
 		`+aclList("coalesce(p.proacl, acldefault('f', p.proowner))")+`, `+aclList("acldefault('f', p.proowner)")+`,
 		l.lanname, coalesce(p.prosrc, '')
 		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
-		WHERE p.prokind = 'f' AND `+userSchemas+` AND `+notExtMember("pg_proc", "p.oid")+`
+		WHERE p.prokind IN ('f', 'p') AND NOT EXISTS (SELECT 1 FROM pg_depend i WHERE i.classid = 'pg_proc'::regclass AND i.objid = p.oid AND i.deptype = 'i')
+		  AND `+userSchemas+` AND `+notExtMember("pg_proc", "p.oid")+`
 		ORDER BY 2, 3, 4`, func(r *sql.Rows) error {
-		var schema, name, args, defACL string
+		var schema, name, args, defACL, prokind string
 		f := &Function{}
-		if err := r.Scan(&f.oid, &schema, &name, &args, &f.Def, &f.Result, &f.ACL, &defACL, &f.Lang, &f.Body); err != nil {
+		if err := r.Scan(&f.oid, &schema, &name, &args, &f.Def, &f.Result, &prokind, &f.ACL, &defACL, &f.Lang, &f.Body); err != nil {
 			return err
 		}
 		switch f.ACL {
@@ -386,7 +401,11 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 		case "":
 			f.ACL = aclNone // everything revoked
 		}
-		f.ID = model.ID(model.KindFunction, schema, name+"("+args+")", "")
+		kind := model.KindFunction
+		if prokind == "p" {
+			kind = model.KindProcedure
+		}
+		f.ID = model.ID(kind, schema, name+"("+args+")", "")
 		c.Functions[f.ID] = f
 		c.oids[objKey{"pg_proc", f.oid, 0}] = f.ID
 		return nil
@@ -442,9 +461,11 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 		if elem != 0 {
 			base = elem
 		}
-		switch {
+		switch own := c.oids[objKey{"pg_type", base, 0}]; {
 		case extOf[base] != 0:
 			c.oids[objKey{"pg_type", t, 0}] = c.oids[objKey{"pg_extension", extOf[base], 0}]
+		case strings.HasPrefix(own, "enum:") || strings.HasPrefix(own, "domain:"):
+			c.oids[objKey{"pg_type", t, 0}] = own
 		case rel != 0 && relOID[rel] != "":
 			c.oids[objKey{"pg_type", t, 0}] = relOID[rel]
 		}
@@ -487,6 +508,13 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 	return c, nil
 }
 
+func (c *Catalog) view(id string) *View {
+	if v := c.Views[id]; v != nil {
+		return v
+	}
+	return c.Matviews[id]
+}
+
 // resolve maps a pg_depend reference to a node ID ("" if not a node).
 func (c *Catalog) resolve(k objKey) string {
 	if id, ok := c.oids[k]; ok {
@@ -512,11 +540,11 @@ func (f *Function) grants() []string {
 
 // grantSQL sets f's privileges from scratch: revoke the default, then grant.
 func (f *Function) grantSQL() []string {
-	sig := strings.TrimPrefix(f.ID, "function:")
-	out := []string{"REVOKE ALL ON FUNCTION " + sig + " FROM PUBLIC"}
+	on := " ON " + f.keyword() + " " + f.signature()
+	out := []string{"REVOKE ALL" + on + " FROM PUBLIC"}
 	for _, e := range f.grants() {
 		who, priv, _ := strings.Cut(e, "=")
-		q := "GRANT " + strings.TrimSuffix(priv, "*") + " ON FUNCTION " + sig + " TO " + who
+		q := "GRANT " + strings.TrimSuffix(priv, "*") + on + " TO " + who
 		if strings.HasSuffix(priv, "*") {
 			q += " WITH GRANT OPTION"
 		}
@@ -602,7 +630,26 @@ func (c *Catalog) buildNodes() {
 		add(vw.ID, model.KindView, map[string]any{"query": vw.Query, "options": vw.Options, "columns": vw.Columns},
 			map[string]any{"columns": vw.Columns})
 	}
+	for _, mv := range c.Matviews {
+		add(mv.ID, model.KindMatview, map[string]any{"query": mv.Query, "options": mv.Options, "columns": mv.Columns},
+			map[string]any{"columns": mv.Columns})
+	}
+	for _, e := range c.Enums {
+		add(e.ID, model.KindEnum, map[string]any{"labels": e.Labels}, map[string]string{"name": e.Name})
+	}
+	for _, d := range c.Domains {
+		add(d.ID, model.KindDomain, map[string]any{"type": d.Type, "collation": d.Collation, "not_null": d.NotNull,
+			"default": d.Default, "constraints": d.Constraints}, map[string]string{"type": d.Type, "collation": d.Collation})
+	}
+	for _, s := range c.Seqs {
+		add(s.ID, model.KindSequence, map[string]any{"type": s.Type, "start": s.Start, "increment": s.Increment,
+			"min": s.Min, "max": s.Max, "cache": s.Cache, "cycle": s.Cycle}, map[string]string{"name": s.Name})
+	}
 	for _, f := range c.Functions {
+		if f.keyword() == "PROCEDURE" {
+			add(f.ID, model.KindProcedure, map[string]string{"def": f.Def, "acl": f.ACL}, map[string]string{})
+			continue
+		}
 		add(f.ID, model.KindFunction, map[string]string{"def": f.Def, "acl": f.ACL},
 			map[string]string{"result": f.Result})
 	}
