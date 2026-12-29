@@ -522,12 +522,9 @@ func (p *Project) Apply(ctx context.Context, o PlanOptions, command string) (*Ap
 		return nil, Fail(CodeTargetDown, err.Error(), "check the target URL and that the database is up")
 	}
 	defer t.Close()
-	sess, err := t.Lock(ctx)
-	if err != nil {
-		if postgres.IsLocked(err) {
-			return nil, Fail(CodeLocked, err.Error(), "wait for the other apply to finish")
-		}
-		return nil, Fail(CodeTargetDown, err.Error(), "")
+	sess, errs := lockTarget(ctx, t)
+	if len(errs) > 0 {
+		return nil, errs
 	}
 	defer sess.Unlock()
 	pr, errs := p.planOn(ctx, t, o, d)
@@ -539,6 +536,26 @@ func (p *Project) Apply(ctx context.Context, o PlanOptions, command string) (*Ap
 	if len(res.Errors) > 0 {
 		return res, nil
 	}
+	if err := p.execute(ctx, t, sess, d, pr, command); err != nil {
+		res.Errors = append(res.Errors, &model.Error{Code: CodeApplyFailed, Msg: err.Error(), Fix: "fix the cause, then rizome apply again"})
+		return res, nil
+	}
+	res.Applied = true
+	return res, nil
+}
+
+func lockTarget(ctx context.Context, t *postgres.Target) (*postgres.Session, model.Errors) {
+	sess, err := t.Lock(ctx)
+	if err != nil {
+		if postgres.IsLocked(err) {
+			return nil, Fail(CodeLocked, err.Error(), "wait for the other apply to finish")
+		}
+		return nil, Fail(CodeTargetDown, err.Error(), "")
+	}
+	return sess, nil
+}
+
+func (p *Project) execute(ctx context.Context, t *postgres.Target, sess *postgres.Session, d *Desired, pr *PlanResult, command string) error {
 	rec := postgres.Record{Hashes: d.Hashes, Version: d.Version, Snapshot: d.Snapshot, Actor: p.author(), Command: command,
 		From: pr.Current.Snapshot, PlanSQL: pr.SQL, Changeset: map[string]string{}}
 	stored, _, _ := t.Read(ctx)
@@ -554,10 +571,5 @@ func (p *Project) Apply(ctx context.Context, o PlanOptions, command string) (*Ap
 		}
 	}
 	declared := func(id string) bool { _, ok := stored[id]; return ok || d.Loaded.Schema.Nodes[id] != nil }
-	if err := sess.Execute(ctx, pr.Plan, rec, postgres.ExecuteOptions{Declared: declared}); err != nil {
-		res.Errors = append(res.Errors, &model.Error{Code: CodeApplyFailed, Msg: err.Error(), Fix: "fix the cause, then rizome apply again"})
-		return res, nil
-	}
-	res.Applied = true
-	return res, nil
+	return sess.Execute(ctx, pr.Plan, rec, postgres.ExecuteOptions{Declared: declared})
 }

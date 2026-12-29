@@ -47,6 +47,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	} {
 		root.AddCommand(c)
 	}
+	root.AddCommand(productCmd(g))
 	err := root.ExecuteContext(ctx)
 	if err == nil {
 		return ExitOK
