@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,4 +122,36 @@ func killedOnlineIndex(t *testing.T, v string) {
 
 	execSQL(t, url, "CREATE INDEX byhand ON account (id)")
 	applyBlocked(t, p, o, CodeDrift)
+}
+
+func TestInvalidIndexNotBuiltByRizomeStays(t *testing.T) {
+	for _, v := range []string{"14", "18"} {
+		t.Run("pg"+v, func(t *testing.T) {
+			const invalid = "SELECT count(*)::int FROM pg_index WHERE indexrelid = to_regclass('byhand') AND NOT indisvalid"
+			_, root := repoProject(t, "", map[string]string{
+				"schema/account.sql": "CREATE TABLE account (id int, email text);\n",
+				"schema/note.sql": "CREATE FUNCTION note() RETURNS text LANGUAGE sql AS $$\nSELECT 'x;\n" +
+					"CREATE INDEX CONCURRENTLY byhand ON account (id);\n'\n$$;\n",
+			})
+			p := opened(t, root)
+			url := targetDB(t, v)
+			o := PlanOptions{DB: url, AllowHazards: []string{"all"}}
+			if r := applyOK(t, p, o); !strings.Contains(r.SQL, "\nCREATE INDEX CONCURRENTLY byhand") {
+				t.Fatalf("the body is not in the plan: %s", r.SQL)
+			}
+			execSQL(t, url, "INSERT INTO account (id) VALUES (1), (1)")
+			db, err := sql.Open("pgx/v5", url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			if _, err := db.Exec("CREATE UNIQUE INDEX CONCURRENTLY byhand ON account (id)"); err == nil {
+				t.Fatal("the index build must fail")
+			}
+			applyBlocked(t, p, o, CodeDrift)
+			if count(t, url, invalid) != 1 {
+				t.Fatal("rizome dropped an index it was not building")
+			}
+		})
+	}
 }

@@ -34,12 +34,7 @@ func (t *Target) Interrupted(ctx context.Context, cat *Catalog, stored map[strin
 	if err := json.Unmarshal(raw, &hashes); err != nil {
 		return nil, nil, err
 	}
-	for _, line := range strings.Split(plan, "\n") {
-		m := createIndexRe.FindStringSubmatch(line)
-		if m == nil || m[2] == "" {
-			continue
-		}
-		id := indexID(m[4], m[6])
+	for _, id := range concurrentIndexes(plan) {
 		if ix := cat.Indexes[id]; ix != nil && !ix.Valid {
 			invalid = append(invalid, id)
 			delete(cat.Indexes, id)
@@ -50,6 +45,24 @@ func (t *Target) Interrupted(ctx context.Context, cat *Catalog, stored map[strin
 	}
 	slices.Sort(invalid)
 	return invalid, unrecorded, nil
+}
+
+func concurrentIndexes(plan string) []string {
+	toks, lexErr := lex(plan)
+	if lexErr != nil {
+		return nil
+	}
+	var out []string
+	for _, st := range splitStatements(toks) {
+		st = slices.DeleteFunc(st, func(t token) bool { return t.kind == tComment })
+		if len(st) == 0 {
+			continue
+		}
+		if m := createIndexRe.FindStringSubmatch(plan[st[0].start:st[len(st)-1].end]); m != nil && m[2] != "" {
+			out = append(out, indexID(m[4], m[6]))
+		}
+	}
+	return out
 }
 
 // DropInvalid puts, in front of the plan, the removal of invalid indexes.
