@@ -197,6 +197,8 @@ type PlanResult struct {
 	overrideFrom *changeset.Changeset
 	customs      map[string]postgres.CustomRecord
 	operation    *postgres.OperationRecord
+	invalid      []string
+	unrecorded   map[string]bool
 }
 
 // RequirementResult is one @rizome:requires check (BD-3).
@@ -264,6 +266,12 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	if p.Cfg.Drift != nil {
 		ignore = p.Cfg.Drift.Ignore
 	}
+	if r.invalid, r.unrecorded, err = t.Interrupted(ctx, live, stored); err == nil && seen != live {
+		_, _, err = t.Interrupted(ctx, seen, stored)
+	}
+	if err != nil {
+		return nil, Fail(CodeTargetDown, "read "+postgres.StateSchema+": "+err.Error(), "")
+	}
 	r.customs = customRecords(d.Loaded, func(id string) bool { return d.Hashes[id] != "" })
 	applied, customLive, custom, errs := readCustoms(ctx, t, stored, r.customs)
 	if len(errs) > 0 {
@@ -273,6 +281,9 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	maps.Copy(hashes, customLive)
 	r.Drift = state.Drift(stored, hashes, postgres.Parents(seen), ignore)
 	r.Drift = append(r.Drift, foreignPolicies(live, stored, d, r.Drift, ignore)...)
+	r.Drift = slices.DeleteFunc(r.Drift, func(i state.DriftItem) bool {
+		return r.unrecorded[i.Node] || slices.Contains(r.invalid, i.Node)
+	})
 	if facts.Defaults, err = postgres.DefaultGrantees(ctx, t.DB); err != nil {
 		return nil, Fail(CodeTargetDown, err.Error(), "")
 	}
@@ -476,7 +487,10 @@ func (p *Project) planGenerated(ctx context.Context, r *PlanResult, o PlanOption
 		added[dr.Node] = dr.Stored == "-"
 	}
 	before := previousIDs(d, renames, live)
-	keepID := func(id string) bool { _, ok := stored[id]; return ok || d.Hashes[id] != "" || added[id] || before[id] }
+	keepID := func(id string) bool {
+		_, ok := stored[id]
+		return ok || d.Hashes[id] != "" || added[id] || before[id] || r.unrecorded[id]
+	}
 	keepLive := func(id string) bool {
 		if keepID(id) {
 			return true
@@ -512,6 +526,7 @@ func (p *Project) planGenerated(ctx context.Context, r *PlanResult, o PlanOption
 		return p.useOverride(ctx, r, chosen, run, want2, over)
 	}
 	r.Plan = withCustoms(plan, run)
+	r.Plan.DropInvalid(r.invalid)
 	r.SQL = r.Plan.SQL()
 	return nil
 }

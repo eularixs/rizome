@@ -237,7 +237,9 @@ func (s *Session) Execute(ctx context.Context, p *Plan, rec Record, o ExecuteOpt
 			s.audit(ctx, rec, "failed: "+err.Error())
 			return err
 		}
-		kept = "the transaction rolled back; the new enum labels added before it stay"
+		if !st.dropsInvalid() {
+			kept = "the transaction rolled back; the new enum labels added before it stay"
+		}
 	}
 	tx, err := s.Conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -344,6 +346,9 @@ func writeState(ctx context.Context, tx *sql.Tx, cat *Catalog, rec Record, skip 
 	}
 	for _, id := range sortedKeys(rec.Hashes) {
 		if skip[id] {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+StateSchema+`.node_state WHERE node_id = $1`, id); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := upsert(ctx, tx, cat, rec, id); err != nil {

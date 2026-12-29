@@ -35,6 +35,10 @@ type Plan struct {
 	Dropped []string `json:"recreated,omitempty"` // dependents dropped and recreated (AP-4)
 }
 
+func (s Step) dropsInvalid() bool {
+	return s.Before && len(s.Statements) == 1 && strings.HasPrefix(s.Statements[0], dropInvalidIndex)
+}
+
 // Empty reports whether the plan does nothing.
 func (p *Plan) Empty() bool {
 	for _, s := range p.Steps {
@@ -54,6 +58,9 @@ func (p *Plan) SQL() string {
 			why := "@rizome:online"
 			if s.Before {
 				why = "new enum labels"
+				if s.dropsInvalid() {
+					why = "invalid index of an interrupted apply"
+				}
 			}
 			fmt.Fprintf(&b, "-- step %d of %d · outside transaction (%s)\n", i+1, n, why)
 			for _, st := range s.Statements {
@@ -425,9 +432,11 @@ func indexID(name, table string) string {
 
 func cost(p *Plan) string {
 	var parts []string
-	online, before := 0, 0
+	online, before, invalid := 0, 0, 0
 	for _, s := range p.Steps {
 		switch {
+		case s.dropsInvalid():
+			invalid++
 		case s.Before:
 			before++
 		case s.Online:
@@ -437,10 +446,13 @@ func cost(p *Plan) string {
 	if before > 0 {
 		parts = append(parts, fmt.Sprintf("%d enum step(s) before the transaction", before))
 	}
+	if invalid > 0 {
+		parts = append(parts, fmt.Sprintf("%d invalid index(es) dropped first", invalid))
+	}
 	switch {
 	case p.Empty():
 		return "nothing to do"
-	case online == 0 && before == len(p.Steps):
+	case online == 0 && before+invalid == len(p.Steps):
 	case online == 0:
 		parts = append(parts, "catalog-only · 1 transaction")
 	default:
