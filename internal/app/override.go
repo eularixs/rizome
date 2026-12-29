@@ -84,29 +84,40 @@ func overrideError(c *changeset.Changeset, msg string) model.Errors {
 	return overrideErrors(c, model.Errors{{Code: postgres.CodeOverride, Msg: msg}})
 }
 
-func (p *Project) useOverride(ctx context.Context, r *PlanResult, c *changeset.Changeset, want *postgres.TempDB, o postgres.OverrideRun) model.Errors {
-	statements, err := postgres.OverrideStatements(c.Override.SQL)
+// useHandSQL replaces the generated plan with statements, run in one
+// transaction and accepted only when they reach the desired schema.
+func (p *Project) useHandSQL(ctx context.Context, r *PlanResult, plan *postgres.Plan, statements []string, want *postgres.TempDB,
+	o postgres.OverrideRun) model.Errors {
+	o.Statements = statements
+	var err error
+	if o.Want, err = postgres.ReadTarget(ctx, want.DB, o.Declared, o.Managed); err != nil {
+		return scratchErr(err)
+	}
+	r.Plan, r.SQL, r.override = plan, plan.SQL(), &o
+	return nil
+}
+
+func (p *Project) useOverride(ctx context.Context, r *PlanResult, c *changeset.Changeset, run customRun, want *postgres.TempDB,
+	o postgres.OverrideRun) model.Errors {
+	statements, err := postgres.Statements(c.Override.SQL)
 	if err != nil {
 		r.Errors = append(r.Errors, overrideError(c, "override "+err.Error())...)
 		return nil
 	}
-	o.Statements = statements
-	if o.Want, err = postgres.ReadTarget(ctx, want.DB, o.Declared, o.Managed); err != nil {
-		return scratchErr(err)
-	}
-	hazard := postgres.Hazard{Type: hazardHandWrittenSQL,
-		Message: "rizome compares only the schema, so data the override of " + c.Slug + " changes or deletes is not checked"}
-	r.Plan = &postgres.Plan{Steps: []postgres.Step{{Statements: statements, Hazards: []string{hazard.Type}}},
-		Hazards: append(slices.Clip(r.Plan.Hazards), hazard), Cost: r.Plan.Cost}
-	r.SQL, r.override, r.overrideFrom = r.Plan.SQL(), &o, c
-	return nil
+	statements = slices.Concat(run.removes, statements, run.applies)
+	hazard := handHazard("rizome compares only the schema, so data the override of " + c.Slug + " changes or deletes is not checked")
+	plan := &postgres.Plan{Steps: []postgres.Step{{Statements: statements, Hazards: []string{hazard.Type}}},
+		Hazards: slices.Clone(r.Plan.Hazards), Cost: r.Plan.Cost}
+	addHazards(plan, append([]postgres.Hazard{hazard}, run.hazards...))
+	r.overrideFrom = c
+	return p.useHandSQL(ctx, r, plan, statements, want, o)
 }
 
 func (p *Project) verifyOverrides(ctx context.Context, b *Branch) ([]string, model.Errors, model.Errors) {
 	var verified []string
 	var found model.Errors
 	for _, c := range b.Own {
-		if c.Override == nil {
+		if c.Override == nil && c.Operation == nil {
 			continue
 		}
 		var uncovered string
@@ -117,7 +128,7 @@ func (p *Project) verifyOverrides(ctx context.Context, b *Branch) ([]string, mod
 			}
 		}
 		if uncovered != "" {
-			found = append(found, overrideError(c, "an override must record every node the branch changes; "+uncovered+" is not in it")...)
+			found = append(found, handError(c, overrideError(c, "an override must record every node the branch changes; "+uncovered+" is not in it"))...)
 			continue
 		}
 		errs, failed := p.verifyOverride(ctx, b, c)
@@ -133,7 +144,16 @@ func (p *Project) verifyOverrides(ctx context.Context, b *Branch) ([]string, mod
 }
 
 func (p *Project) verifyOverride(ctx context.Context, b *Branch, c *changeset.Changeset) (model.Errors, model.Errors) {
-	statements, err := postgres.OverrideStatements(c.Override.SQL)
+	var src, verify string
+	if o := c.Operation; o != nil {
+		if errs := operationError(c); errs != nil {
+			return errs, nil
+		}
+		src, verify = o.SQL, o.Verify
+	} else {
+		src = c.Override.SQL
+	}
+	statements, err := postgres.Statements(src)
 	if err != nil {
 		return overrideError(c, "override "+err.Error()), nil
 	}
@@ -160,7 +180,31 @@ func (p *Project) verifyOverride(ctx context.Context, b *Branch, c *changeset.Ch
 	defer func() { _ = tx.Rollback() }()
 	found, err := postgres.RunOverride(ctx, tx, o)
 	if err != nil {
-		return overrideError(c, fmt.Sprintf("override fails on a scratch copy of the base: %v", err)), nil
+		return handError(c, overrideError(c, fmt.Sprintf("override fails on a scratch copy of the base: %v", err))), nil
 	}
-	return overrideErrors(c, found), nil
+	if verify != "" && len(found) == 0 {
+		if _, err := postgres.Verify(ctx, tx, gateTimeout, verify); err != nil {
+			found = model.Errors{{Code: postgres.CodeVerify, Node: c.Operation.Node,
+				Msg: "the verify query fails on a scratch copy of the base: " + serverMessage(err).Error()}}
+		}
+	}
+	return handError(c, overrideErrors(c, found)), nil
+}
+
+func handError(c *changeset.Changeset, errs model.Errors) model.Errors {
+	if c.Operation != nil {
+		return operationErrors(c, errs)
+	}
+	return errs
+}
+
+// ownErrors points the override's errors at its block and leaves the others,
+// such as a failed custom check, as they are.
+func ownErrors(c *changeset.Changeset, errs model.Errors) model.Errors {
+	for _, e := range errs {
+		if e.Code == postgres.CodeOverride {
+			_ = overrideErrors(c, model.Errors{e})
+		}
+	}
+	return errs
 }

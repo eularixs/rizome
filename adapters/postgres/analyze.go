@@ -44,6 +44,11 @@ func Analyze(ctx context.Context, db *TempDB, s *model.Schema) (*Analysis, model
 			return nil, model.Errors{{Code: CodeScratch, Msg: err.Error()}}
 		}
 	}
+	for _, id := range s.IDs() {
+		if n := s.Nodes[id]; n.Custom != nil {
+			cat.Graph.Add(CustomGraphNode(n))
+		}
+	}
 	if errs := cat.Graph.Attach(s); len(errs) > 0 {
 		return nil, errs
 	}

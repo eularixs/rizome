@@ -112,7 +112,13 @@ func (p *Project) Status(ctx context.Context, db, slug string) (*StatusResult, m
 	if p.Cfg.Drift != nil {
 		ignore = p.Cfg.Drift.Ignore
 	}
-	r := &StatusResult{Target: db, Current: ts, Nodes: len(stored), Drift: state.Drift(stored, postgres.LiveHashes(live), postgres.Parents(live), ignore)}
+	_, custom, _, errs := readCustoms(ctx, t, stored, nil)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	hashes := postgres.LiveHashes(live)
+	maps.Copy(hashes, custom)
+	r := &StatusResult{Target: db, Current: ts, Nodes: len(stored), Drift: state.Drift(stored, hashes, postgres.Parents(live), ignore)}
 	for _, id := range d.Loaded.Tree.Order {
 		h, ok := d.Hashes[id]
 		if !ok || stored[id].Hash == h {
@@ -271,6 +277,9 @@ func (p *Project) Pull(ctx context.Context, db string, dryRun bool) (*PullResult
 		changed := map[string]bool{}
 		regrant := map[string]bool{}
 		for _, ch := range graph.Diff(wt.Tree, liveL.Tree) {
+			if strings.HasPrefix(ch.ID, "custom:") {
+				continue
+			}
 			changed[ch.ID] = !graph.OnlySecurity(wt.Tree.Nodes[ch.ID], liveL.Tree.Nodes[ch.ID])
 			res.Changed = append(res.Changed, ch.ID)
 			if n := liveL.Tree.Nodes[ch.ID]; n != nil && n.Kind == model.KindColumn {

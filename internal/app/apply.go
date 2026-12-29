@@ -191,9 +191,12 @@ type PlanResult struct {
 	Errors              model.Errors        `json:"errors,omitempty"`
 	Warnings            model.Errors        `json:"warnings,omitempty"`
 	Overrides           []OverrideUse       `json:"overrides,omitempty"`
+	Operations          []OperationUse      `json:"operations,omitempty"`
 
 	override     *postgres.OverrideRun
 	overrideFrom *changeset.Changeset
+	customs      map[string]postgres.CustomRecord
+	operation    *postgres.OperationRecord
 }
 
 // RequirementResult is one @rizome:requires check (BD-3).
@@ -261,7 +264,14 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	if p.Cfg.Drift != nil {
 		ignore = p.Cfg.Drift.Ignore
 	}
-	r.Drift = state.Drift(stored, postgres.LiveHashes(seen), postgres.Parents(seen), ignore)
+	r.customs = customRecords(d.Loaded, func(id string) bool { return d.Hashes[id] != "" })
+	applied, customLive, custom, errs := readCustoms(ctx, t, stored, r.customs)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	hashes := postgres.LiveHashes(seen)
+	maps.Copy(hashes, customLive)
+	r.Drift = state.Drift(stored, hashes, postgres.Parents(seen), ignore)
 	r.Drift = append(r.Drift, foreignPolicies(live, stored, d, r.Drift, ignore)...)
 	if facts.Defaults, err = postgres.DefaultGrantees(ctx, t.DB); err != nil {
 		return nil, Fail(CodeTargetDown, err.Error(), "")
@@ -279,8 +289,12 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 			if dr.Stored == "-" {
 				msg = "added by hand to a table rizome manages"
 			}
-			r.Errors = append(r.Errors, &model.Error{Code: CodeDrift, Node: dr.Node, Msg: msg,
-				Fix: "rizome pull --db " + o.DB + " to turn the drift into a change, or rizome force on dev"})
+			fix := "rizome pull --db " + o.DB + " to turn the drift into a change, or rizome force on dev"
+			if strings.HasPrefix(dr.Node, "custom:") {
+				msg = "its check query returns something else than what rizome recorded (" + dr.Live + " instead of " + dr.Stored + ")"
+				fix = "restore the object on " + o.DB + " (pull cannot read a custom node), or rizome force on dev"
+			}
+			r.Errors = append(r.Errors, &model.Error{Code: CodeDrift, Node: dr.Node, Msg: msg, Fix: fix})
 		}
 	}
 
@@ -301,7 +315,7 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		ch := graph.Change{ID: id, Base: base, New: h, Op: "changed", Change: "hash " + base + " → " + h}
 		if base == "-" {
 			ch.Op, ch.Change = "created", "created"
-			if live.Graph.Nodes[id] != nil {
+			if live.Graph.Nodes[id] != nil || custom.exists[id] {
 				ch.Op, ch.Change = "adopted", "exists, recorded from now on"
 			}
 		}
@@ -371,6 +385,88 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		}
 	}
 
+	for _, dr := range r.Drift {
+		custom.repair[dr.Node] = o.Force
+	}
+	run := customSteps(applied, r.customs, d.Loaded.Tree.Order, custom)
+	r.Errors = append(r.Errors, run.errs...)
+
+	done, err := t.Operations(ctx)
+	if err != nil {
+		return nil, Fail(CodeTargetDown, err.Error(), "")
+	}
+	operation, uses, blocked := chooseOperation(d, operationFacts{changes: r.Changes, stored: stored, done: done, live: live,
+		exists: custom.exists, force: o.Force, db: o.DB})
+	r.Operations = uses
+	if len(blocked) > 0 {
+		r.Errors = append(r.Errors, blocked...)
+		r.Plan = &postgres.Plan{}
+		return r, nil
+	}
+	over := postgres.OverrideRun{Declared: declared, Managed: managed,
+		Recorded: func(id string) bool { _, ok := stored[id]; return ok }}
+	if operation != nil {
+		errs = p.planOperation(ctx, r, operation, run, major, over)
+	} else {
+		errs = p.planGenerated(ctx, r, o, major, stored, live, renames, facts, declared, run, over)
+	}
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	for _, e := range hazardErrors(r.Plan, o.AllowHazards) {
+		if !o.Force || strings.HasPrefix(e.Msg, hazardHandWrittenSQL+":") {
+			r.Errors = append(r.Errors, e)
+		}
+	}
+	if o.Reviewed != "" {
+		b, err := os.ReadFile(o.Reviewed)
+		if err != nil {
+			return nil, Fail(CodeBadInput, err.Error(), "")
+		}
+		var rev PlanResult
+		if err := json.Unmarshal(b, &rev); err != nil {
+			return nil, Fail(CodeBadInput, "reviewed plan: "+err.Error(), "pass a file written by rizome plan --out")
+		}
+		differs := rev.SQL != r.SQL
+		r.DiffersFromReviewed = &differs
+		if differs {
+			r.Errors = append(r.Errors, &model.Error{Code: CodePlanChanged,
+				Msg: "the live database changed since the plan was reviewed; the plan differs", Fix: "review the new plan: rizome plan --db " + o.DB})
+		}
+		for id, b := range rev.Bases {
+			if s, ok := stored[id]; (ok && s.Hash != b) || (!ok && b != "-") {
+				r.Errors = append(r.Errors, &model.Error{Code: CodeBaseMismatch, Node: id,
+					Msg: fmt.Sprintf("reviewed against base %s, target is at %s", b, orDash(stored[id].Hash)), Fix: "plan again"})
+			}
+		}
+	}
+	return r, nil
+}
+
+func (p *Project) planOperation(ctx context.Context, r *PlanResult, c *changeset.Changeset, run customRun, major int,
+	over postgres.OverrideRun) model.Errors {
+	d, op := r.Desired, c.Operation
+	want, errs := p.Build(ctx, major, d.Loaded.Schema, d.keep)
+	if len(errs) > 0 {
+		return errs
+	}
+	defer want.Drop()
+	statements, err := postgres.Statements(op.SQL)
+	if err != nil {
+		return Fail(postgres.CodeOperation, "operation "+op.Name+": sql "+err.Error(), "fix sql in "+c.File)
+	}
+	statements = slices.Concat(run.removes, statements, run.applies)
+	plan := operationPlan(c, statements)
+	addHazards(plan, run.hazards)
+	r.operation = &postgres.OperationRecord{Changeset: c.Slug, Name: op.Name, Node: op.Node, From: op.From, To: op.To, Verify: op.Verify}
+	r.overrideFrom = c
+	return p.useHandSQL(ctx, r, plan, statements, want, over)
+}
+
+func (p *Project) planGenerated(ctx context.Context, r *PlanResult, o PlanOptions, major int, stored map[string]state.NodeState,
+	live *postgres.Catalog, renames map[string]string, facts postgres.TargetFacts, declared postgres.Declared, run customRun,
+	over postgres.OverrideRun) model.Errors {
+	d := r.Desired
 	// Plan on scratch: a copy of the target's managed objects -> desired.
 	// A kept object keeps the schema it lives in.
 	// Objects added by hand to managed tables are cloned too, so the plan
@@ -397,54 +493,27 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	}
 	clone, errs := p.clone(ctx, major, live, keepLive)
 	if len(errs) > 0 {
-		return nil, errs
+		return errs
 	}
 	defer clone.Drop()
 	want2, errs := p.Build(ctx, major, d.Loaded.Schema, d.keep)
 	if len(errs) > 0 {
-		return nil, errs
+		return errs
 	}
 	defer want2.Drop()
 	plan, errs := postgres.MakePlan(ctx, clone, want2, declared, Online(d.Loaded.Schema), renames, facts)
 	if len(errs) > 0 {
-		return nil, errs
+		return errs
 	}
-	r.Plan, r.SQL = plan, plan.SQL()
 	chosen, uses := chooseOverride(d.Loaded.Changesets, r.Changes, o.Force)
 	r.Overrides = uses
 	if chosen != nil {
-		run := postgres.OverrideRun{Declared: declared, Managed: managed,
-			Recorded: func(id string) bool { _, ok := stored[id]; return ok }}
-		if errs := p.useOverride(ctx, r, chosen, want2, run); len(errs) > 0 {
-			return nil, errs
-		}
+		r.Plan = plan
+		return p.useOverride(ctx, r, chosen, run, want2, over)
 	}
-	if !o.Force {
-		r.Errors = append(r.Errors, hazardErrors(r.Plan, o.AllowHazards)...)
-	}
-	if o.Reviewed != "" {
-		b, err := os.ReadFile(o.Reviewed)
-		if err != nil {
-			return nil, Fail(CodeBadInput, err.Error(), "")
-		}
-		var rev PlanResult
-		if err := json.Unmarshal(b, &rev); err != nil {
-			return nil, Fail(CodeBadInput, "reviewed plan: "+err.Error(), "pass a file written by rizome plan --out")
-		}
-		differs := rev.SQL != r.SQL
-		r.DiffersFromReviewed = &differs
-		if differs {
-			r.Errors = append(r.Errors, &model.Error{Code: CodePlanChanged,
-				Msg: "the live database changed since the plan was reviewed; the plan differs", Fix: "review the new plan: rizome plan --db " + o.DB})
-		}
-		for id, b := range rev.Bases {
-			if s, ok := stored[id]; (ok && s.Hash != b) || (!ok && b != "-") {
-				r.Errors = append(r.Errors, &model.Error{Code: CodeBaseMismatch, Node: id,
-					Msg: fmt.Sprintf("reviewed against base %s, target is at %s", b, orDash(stored[id].Hash)), Fix: "plan again"})
-			}
-		}
-	}
-	return r, nil
+	r.Plan = withCustoms(plan, run)
+	r.SQL = r.Plan.SQL()
+	return nil
 }
 
 func renamedManaged(m postgres.Managed, renames map[string]string) postgres.Managed {
@@ -635,6 +704,7 @@ func lockTarget(ctx context.Context, t *postgres.Target) (*postgres.Session, mod
 func (p *Project) execute(ctx context.Context, t *postgres.Target, sess *postgres.Session, d *Desired, pr *PlanResult, command string) error {
 	rec := postgres.Record{Hashes: d.Hashes, Version: d.Version, Snapshot: d.Snapshot, Actor: p.author(), Command: command,
 		From: pr.Current.Snapshot, PlanSQL: pr.SQL, Changeset: map[string]string{}, Managed: postgres.ManagedBy(d.Loaded.Schema)}
+	rec.Custom, rec.Timeout, rec.Operation = pr.customs, gateTimeout, pr.operation
 	stored, _, _ := t.Read(ctx)
 	for id := range stored {
 		if d.Hashes[id] == "" {
@@ -652,7 +722,10 @@ func (p *Project) execute(ctx context.Context, t *postgres.Target, sess *postgre
 		err := sess.ExecuteOverride(ctx, *pr.override, rec)
 		var mismatch model.Errors
 		if errors.As(err, &mismatch) {
-			return overrideErrors(pr.overrideFrom, mismatch)
+			if pr.operation != nil {
+				return operationErrors(pr.overrideFrom, mismatch)
+			}
+			return ownErrors(pr.overrideFrom, mismatch)
 		}
 		return err
 	}

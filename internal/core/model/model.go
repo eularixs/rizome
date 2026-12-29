@@ -33,11 +33,12 @@ const (
 	KindPolicy     Kind = "policy"
 
 	KindPublication Kind = "publication"
+	KindCustom      Kind = "custom"
 )
 
 // Kinds lists every supported kind.
 var Kinds = []Kind{KindSchema, KindExtension, KindTable, KindColumn, KindConstraint, KindFK, KindIndex, KindView, KindFunction, KindTrigger,
-	KindEnum, KindDomain, KindSequence, KindMatview, KindProcedure, KindPolicy, KindPublication}
+	KindEnum, KindDomain, KindSequence, KindMatview, KindProcedure, KindPolicy, KindPublication, KindCustom}
 
 // Requirement is a server requirement checked at plan time (@rizome:requires).
 type Requirement struct {
@@ -75,6 +76,7 @@ type Node struct {
 	Requires    []Requirement
 	Gates       []Requirement
 	RenamedFrom string
+	Custom      *Custom
 	Roles       []string
 	Partitioned bool
 	PartitionOf string
@@ -82,6 +84,13 @@ type Node struct {
 	// Stmt is the statement that creates this node. Columns and constraints
 	// share their table's statement.
 	Stmt *Statement
+}
+
+// Custom is the SQL of a custom node (tier 2). The node has no Statement.
+type Custom struct {
+	Apply  []string
+	Check  string
+	Remove []string
 }
 
 // Statement is one SQL statement from a state file.
@@ -104,7 +113,7 @@ type Grant struct {
 
 // ID builds a node ID: kind:schema.object(.sub).
 func ID(k Kind, schema, name, sub string) string {
-	if k == KindSchema || k == KindPublication {
+	if k == KindSchema || k == KindPublication || k == KindCustom {
 		return string(k) + ":" + name // schema:billing
 	}
 	id := string(k) + ":" + schema + "." + name
@@ -116,7 +125,7 @@ func ID(k Kind, schema, name, sub string) string {
 
 var (
 	idRe       = regexp.MustCompile(`^([a-z]+):([^.\s]+)\.([^\s]+)$`)
-	schemaIDRe = regexp.MustCompile(`^(schema|publication):[^.\s]+$`)
+	schemaIDRe = regexp.MustCompile(`^(schema|publication|custom):[^.\s]+$`)
 )
 
 // ParseID validates a node ID and returns its kind.

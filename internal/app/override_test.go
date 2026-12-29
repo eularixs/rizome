@@ -14,7 +14,7 @@ import (
 )
 
 func TestOverrideStatements(t *testing.T) {
-	got, err := postgres.OverrideStatements(`-- backfill first
+	got, err := postgres.Statements(`-- backfill first
 UPDATE t SET note = 'commit; rollback; concurrently';
 DO $$ BEGIN PERFORM 1; END $$;
 CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; END;
@@ -28,7 +28,7 @@ SET LOCAL lock_timeout = '1s';
 		"start transaction", "prepare transaction 'x'", "SET TRANSACTION READ ONLY", "set session characteristics as transaction read write",
 		"CREATE INDEX CONCURRENTLY i ON t (a)", "DROP INDEX concurrently i", "", "-- nothing", "SELECT 'open",
 	} {
-		if s, err := postgres.OverrideStatements(bad); err == nil {
+		if s, err := postgres.Statements(bad); err == nil {
 			t.Errorf("%q accepted: %q", bad, s)
 		}
 	}

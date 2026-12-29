@@ -21,7 +21,7 @@ func ParseDir(fsys fs.FS, dir string) (*model.Schema, error) {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() && strings.HasSuffix(p, ".sql") {
+		if !d.IsDir() && (strings.HasSuffix(p, ".sql") || strings.HasSuffix(p, ".custom")) {
 			files = append(files, p)
 		}
 		return nil
@@ -37,6 +37,19 @@ func ParseDir(fsys fs.FS, dir string) (*model.Schema, error) {
 		if err != nil {
 			return nil, err
 		}
+		if strings.HasSuffix(f, ".custom") {
+			nodes, ferrs := ParseCustom(f, src)
+			errs = append(errs, ferrs...)
+			for _, n := range nodes {
+				if prev := s.Nodes[n.ID]; prev != nil {
+					errs = append(errs, &model.Error{Code: model.CodeDuplicateNode, Node: n.ID, Pos: n.Pos,
+						Msg: "node is already defined at " + prev.Pos.String(), Fix: "remove one of the two definitions"})
+					continue
+				}
+				s.Nodes[n.ID] = n
+			}
+			continue
+		}
 		stmts, ferrs := ParseFile(f, string(src))
 		errs = append(errs, ferrs...)
 		for _, st := range stmts {
@@ -48,6 +61,7 @@ func ParseDir(fsys fs.FS, dir string) (*model.Schema, error) {
 	adoptMatviewIndexes(s)
 	errs = append(errs, CheckGrants(s)...)
 	errs = append(errs, checkPartitions(s)...)
+	errs = append(errs, checkCustoms(s)...)
 	errs = append(errs, s.CheckRenames()...)
 	if len(errs) > 0 {
 		return s, errs

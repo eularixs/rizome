@@ -458,6 +458,9 @@ func cost(p *Plan) string {
 	return strings.Join(parts, " · ")
 }
 
+// Recost recomputes Cost after steps or hazards were added.
+func (p *Plan) Recost() { p.Cost = cost(p) }
+
 // runOn executes the plan on the scratch copy (renames and pass-1 drops already ran).
 // Inside the transaction step, a statement that fails is retried after the
 // others, and the order that worked becomes the plan's order: pg-schema-diff

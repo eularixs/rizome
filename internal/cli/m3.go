@@ -180,6 +180,9 @@ func verifyCmd(g *globals) *cobra.Command {
 				for _, slug := range r.Overrides {
 					fprintf(w, "override of %s: reaches the same end state on scratch\n", slug)
 				}
+				for _, slug := range r.Operations {
+					fprintf(w, "operation of %s: reaches the same end state on scratch\n", slug)
+				}
 				for _, pr := range r.Profiles {
 					fprintf(w, "profile %s: %d shipped, %d left out\n", pr.Profile, len(pr.Shipped), len(pr.LeftOut))
 				}

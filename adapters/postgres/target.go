@@ -7,14 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/eularixs/rizome/internal/core/graph"
 	"github.com/eularixs/rizome/internal/core/state"
 )
 
 // stateDDL creates the engine state on a target: applied hash per node,
-// the current version, an audit log and a read-only hashes view for the
-// data app. Nothing else is ever created on targets.
+// the current version, an audit log, the operations that ran and a read-only
+// hashes view for the data app. Nothing else is ever created on targets.
 const stateDDL = `
 CREATE SCHEMA IF NOT EXISTS ` + StateSchema + `;
 CREATE TABLE IF NOT EXISTS ` + StateSchema + `.node_state (
@@ -26,6 +27,17 @@ CREATE TABLE IF NOT EXISTS ` + StateSchema + `.node_state (
   applied_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE ` + StateSchema + `.node_state ADD COLUMN IF NOT EXISTS managed text NOT NULL DEFAULT '';
+ALTER TABLE ` + StateSchema + `.node_state ADD COLUMN IF NOT EXISTS custom text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS ` + StateSchema + `.operation (
+  changeset  text NOT NULL,
+  name       text NOT NULL,
+  node       text NOT NULL,
+  from_hash  text NOT NULL,
+  to_hash    text NOT NULL,
+  actor      text,
+  applied_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (changeset, name)
+);
 CREATE TABLE IF NOT EXISTS ` + StateSchema + `.target (
   id         boolean PRIMARY KEY DEFAULT true CHECK (id),
   version    text,
@@ -82,14 +94,14 @@ func (t *Target) Read(ctx context.Context) (map[string]state.NodeState, state.Ta
 		return out, ts, nil // rizome never applied here
 	}
 	rows, err := t.DB.QueryContext(ctx, `SELECT node_id, hash, live_hash, coalesce(version, ''), coalesce(changeset, ''), applied_at,
-		coalesce(to_jsonb(s) ->> 'managed', '') FROM `+StateSchema+`.node_state s`)
+		coalesce(to_jsonb(s) ->> 'managed', ''), coalesce(to_jsonb(s) ->> 'custom', '') FROM `+StateSchema+`.node_state s`)
 	if err != nil {
 		return nil, ts, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var n state.NodeState
-		if err := rows.Scan(&n.ID, &n.Hash, &n.LiveHash, &n.Version, &n.Changeset, &n.AppliedAt, &n.Managed); err != nil {
+		if err := rows.Scan(&n.ID, &n.Hash, &n.LiveHash, &n.Version, &n.Changeset, &n.AppliedAt, &n.Managed, &n.Custom); err != nil {
 			return nil, ts, err
 		}
 		out[n.ID] = n
@@ -102,6 +114,29 @@ func (t *Target) Read(ctx context.Context) (map[string]state.NodeState, state.Ta
 		return nil, ts, err
 	}
 	return out, ts, nil
+}
+
+// Operations returns when each recorded operation ran, by "changeset/name".
+func (t *Target) Operations(ctx context.Context) (map[string]time.Time, error) {
+	out := map[string]time.Time{}
+	var exists bool
+	if err := t.DB.QueryRowContext(ctx, `SELECT to_regclass('`+StateSchema+`.operation') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+		return out, err
+	}
+	rows, err := t.DB.QueryContext(ctx, `SELECT changeset || '/' || name, applied_at FROM `+StateSchema+`.operation`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var key string
+		var at time.Time
+		if err := rows.Scan(&key, &at); err != nil {
+			return nil, err
+		}
+		out[key] = at
+	}
+	return out, rows.Err()
 }
 
 // Session is one locked connection for an apply.
@@ -169,6 +204,15 @@ type Record struct {
 	Command   string
 	From      string
 	PlanSQL   string
+	Custom    map[string]CustomRecord // every custom node now applied
+	Timeout   string                  // statement timeout of check and verify queries
+	Operation *OperationRecord        // the operation this apply ran
+}
+
+// OperationRecord is one operation run, recorded after its verify query passed.
+type OperationRecord struct {
+	Changeset, Name, Node, From, To string
+	Verify                          string
 }
 
 // ExecuteOptions control Execute.
@@ -284,6 +328,15 @@ type execer interface {
 }
 
 func writeState(ctx context.Context, tx *sql.Tx, cat *Catalog, rec Record, skip map[string]bool) error {
+	if err := addCustoms(ctx, tx, cat, rec); err != nil {
+		return err
+	}
+	if o := rec.Operation; o != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO `+StateSchema+`.operation (changeset, name, node, from_hash, to_hash, actor)
+			VALUES ($1, $2, $3, $4, $5, $6)`, o.Changeset, o.Name, o.Node, o.From, o.To, rec.Actor); err != nil {
+			return err
+		}
+	}
 	for _, id := range rec.Removed {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+StateSchema+`.node_state WHERE node_id = $1`, id); err != nil {
 			return err
@@ -312,11 +365,15 @@ func upsert(ctx context.Context, q execer, cat *Catalog, rec Record, id string) 
 	if n == nil {
 		return fmt.Errorf("after apply, %s is missing from the database", id)
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO `+StateSchema+`.node_state (node_id, hash, live_hash, version, changeset, applied_at, managed)
-		VALUES ($1, $2, $3, $4, $5, now(), $6)
-		ON CONFLICT (node_id) DO UPDATE SET hash = $2, live_hash = $3, version = $4, changeset = $5, managed = $6,
+	custom := ""
+	if r, ok := rec.Custom[id]; ok {
+		custom = string(mustJSON(r))
+	}
+	_, err := q.ExecContext(ctx, `INSERT INTO `+StateSchema+`.node_state (node_id, hash, live_hash, version, changeset, applied_at, managed, custom)
+		VALUES ($1, $2, $3, $4, $5, now(), $6, $7)
+		ON CONFLICT (node_id) DO UPDATE SET hash = $2, live_hash = $3, version = $4, changeset = $5, managed = $6, custom = $7,
 		  applied_at = CASE WHEN node_state.hash = $2 THEN node_state.applied_at ELSE now() END`,
-		id, rec.Hashes[id], graph.LiveHash(n), nullIf(rec.Version), nullIf(rec.Changeset[id]), rec.Managed.recorded()[id])
+		id, rec.Hashes[id], graph.LiveHash(n), nullIf(rec.Version), nullIf(rec.Changeset[id]), rec.Managed.recorded()[id], custom)
 	return err
 }
 

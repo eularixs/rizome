@@ -96,6 +96,13 @@ func printPlan(w io.Writer, r *app.PlanResult) {
 			fprintf(w, "override  %s: not used (%s); the generated plan is used\n", u.Changeset, u.Reason)
 		}
 	}
+	for _, u := range r.Operations {
+		line := u.Status
+		if u.Reason != "" {
+			line += " (" + u.Reason + ")"
+		}
+		fprintf(w, "operation %s of %s: %s\n", u.Name, u.Changeset, line)
+	}
 	if r.Plan != nil {
 		fprintf(w, "\ncost: %s\n", r.Plan.Cost)
 		for _, h := range r.Plan.Hazards {
@@ -216,6 +223,7 @@ func forceCmd(g *globals) *cobra.Command {
 	c.Flags().StringVar(&f.o.DB, "db", "", "target name (must have allow_force = true)")
 	c.Flags().StringVar(&ref, "ref", "", "Git ref or version to reset to (default: the working tree)")
 	c.Flags().StringVar(&f.o.Profile, "profile", "", "profile to ship")
+	c.Flags().StringVar(&f.hazards, "allow-hazards", "", "approve HAND_WRITTEN_SQL (custom SQL); force allows every other hazard")
 	_ = c.MarkFlagRequired("db")
 	return c
 }

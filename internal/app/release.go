@@ -246,6 +246,11 @@ func (p *Project) Bundle(ctx context.Context, o BundleOptions) (string, model.Er
 	for _, st := range cat.Render(order, nil, func(id string) *model.Node { return d.Loaded.Schema.Nodes[id] }) {
 		files["schema/"+st.File] = append(files["schema/"+st.File], []byte(st.SQL+";\n\n")...)
 	}
+	for id := range v.Nodes {
+		if n := d.Loaded.Schema.Nodes[id]; n != nil && n.Custom != nil {
+			files["schema/custom/"+n.Name+".custom"] = []byte(postgres.FormatCustom(n))
+		}
+	}
 	for _, c := range d.Loaded.Changesets {
 		for _, n := range c.Nodes {
 			if _, ok := v.Nodes[n.ID]; ok {

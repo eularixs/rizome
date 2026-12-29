@@ -11,12 +11,22 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// CodeOverride is an override block that cannot run or ends in another state.
-const CodeOverride = "OVERRIDE_INVALID"
+// Codes for hand-written SQL in changesets.
+const (
+	CodeOverride  = "OVERRIDE_INVALID" // cannot run or ends in another state
+	CodeOperation = "OPERATION_INVALID"
+	CodeVerify    = "OPERATION_VERIFY_FAILED"
+)
 
-// OverrideStatements splits hand-written SQL into single statements and
-// refuses what cannot be part of one transaction.
-func OverrideStatements(src string) ([]string, error) {
+// Verify runs an operation's verify query read-only; true only when it returns true.
+func Verify(ctx context.Context, tx *sql.Tx, timeout, query string) (bool, error) {
+	rows, err := ReadOnly(ctx, tx, timeout, "SELECT ((\n"+query+"\n)::boolean)::text")
+	return err == nil && len(rows) == 1 && rows[0] == "true", err
+}
+
+// Statements splits hand-written SQL into single statements and refuses what
+// cannot be part of one transaction.
+func Statements(src string) ([]string, error) {
 	toks, le := lex(src)
 	if le != nil {
 		return nil, le
@@ -40,9 +50,9 @@ func OverrideStatements(src string) ([]string, error) {
 		case head.is("begin") || head.is("start") || head.is("commit") || head.is("end") || head.is("rollback") || head.is("abort") ||
 			head.is("savepoint") || head.is("release") || (head.is("prepare") && next.is("transaction")) ||
 			(head.is("set") && (next.is("transaction") || next.is("session") && len(words) > 2 && words[2].is("characteristics"))):
-			return nil, fmt.Errorf("line %d: transaction control (%s) is not allowed; the override runs in one transaction", head.line, strings.ToUpper(head.val))
+			return nil, fmt.Errorf("line %d: transaction control (%s) is not allowed; hand-written SQL runs in one transaction", head.line, strings.ToUpper(head.val))
 		case slices.ContainsFunc(words, func(t token) bool { return t.is("concurrently") }):
-			return nil, fmt.Errorf("line %d: CONCURRENTLY is not allowed; the override runs in one transaction", head.line)
+			return nil, fmt.Errorf("line %d: CONCURRENTLY is not allowed; hand-written SQL runs in one transaction", head.line)
 		}
 		out = append(out, src[words[0].start:words[len(words)-1].end])
 	}
@@ -50,6 +60,19 @@ func OverrideStatements(src string) ([]string, error) {
 		return nil, fmt.Errorf("it has no statements")
 	}
 	return out, nil
+}
+
+// Words is a statement's keywords and punctuation, without comments,
+// strings and quoted names.
+func Words(statement string) string {
+	toks, _ := lex(statement)
+	var out []string
+	for _, t := range toks {
+		if t.kind == tIdent || t.kind == tPunct {
+			out = append(out, t.val)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // OverrideRun is what RunOverride needs to know about the database.
@@ -143,6 +166,16 @@ func (s *Session) ExecuteOverride(ctx context.Context, o OverrideRun, rec Record
 	}
 	if len(errs) > 0 {
 		return errs
+	}
+	if op := rec.Operation; op != nil {
+		ok, err := Verify(ctx, tx, rec.Timeout, op.Verify)
+		msg := "the verify query does not return true"
+		if err != nil {
+			msg = "the verify query fails: " + err.Error()
+		}
+		if !ok {
+			return model.Errors{{Code: CodeVerify, Node: op.Node, Msg: msg}}
+		}
 	}
 	cat, err := ReadCatalogTx(ctx, tx, o.Declared, rec.Managed)
 	if err != nil {

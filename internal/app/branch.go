@@ -240,9 +240,21 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, mode
 			Fix: "git rebase " + b.Ref + ", resolve " + b.pos(k.Node).String() + ", then rizome change --update"})
 	}
 	r.Errors = append(r.Errors, b.Coverage()...)
+	r.Warnings = append(r.Warnings, nativeWarnings(b, b.Changes)...)
+	var operation *changeset.Changeset
+	for _, c := range b.Own {
+		if c.Operation != nil {
+			operation = c
+			r.Errors = append(r.Errors, operationError(c)...)
+		}
+	}
 	if !o.NoPlan && len(b.Changes) > 0 {
-		plan, errs := p.PlanTrees(ctx, b.Base.Schema, b.Cur.Schema)
-		if len(errs) > 0 {
+		if operation != nil {
+			if statements, err := postgres.Statements(operation.Operation.SQL); err == nil {
+				r.Plan = operationPlan(operation, statements)
+				r.PlanSQL = r.Plan.SQL()
+			}
+		} else if plan, errs := p.planLoaded(ctx, b.Base, b.Cur); len(errs) > 0 {
 			r.Errors = append(r.Errors, errs...)
 		} else {
 			r.Plan, r.PlanSQL = plan, plan.SQL()
@@ -278,6 +290,19 @@ func (p *Project) PlanTrees(ctx context.Context, from, to *model.Schema) (*postg
 		p.Store.Put(key, plan)
 	}
 	return plan, errs
+}
+
+// planLoaded is PlanTrees plus the custom SQL, which never runs on scratch.
+func (p *Project) planLoaded(ctx context.Context, from, to *Loaded) (*postgres.Plan, model.Errors) {
+	plan, errs := p.PlanTrees(ctx, from.Schema, to.Schema)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	run := customSteps(customRecords(from, nil), customRecords(to, nil), to.Tree.Order, customFacts{})
+	if len(run.errs) > 0 {
+		return nil, run.errs
+	}
+	return withCustoms(plan, run), nil
 }
 
 // planKey covers everything a plan depends on: both sides' statements
@@ -396,8 +421,9 @@ func (p *Project) Change(ctx context.Context, o ChangeOptions) (*ChangeResult, m
 		if len(c.Nodes) == 0 && !o.Update {
 			return nil, Fail(CodeBadInput, "nothing changed since "+b.Base.Source.Name, "edit schema/ first, then rizome check")
 		}
-		if err := p.fillChangeset(ctx, b, c); len(err) > 0 {
-			return nil, err
+		failed := p.fillChangeset(ctx, b, c)
+		if len(failed) > 0 && !needsOperation(c, failed) {
+			return nil, failed
 		}
 		cmd := `rizome change ` + quoteArg(c.Intent)
 		if c.Feature != "" {
@@ -411,6 +437,12 @@ func (p *Project) Change(ctx context.Context, o ChangeOptions) (*ChangeResult, m
 			return nil, Fail(CodeFiles, err.Error(), "")
 		}
 		res.Written = append(res.Written, c.File)
+		if len(failed) > 0 {
+			for _, e := range failed {
+				e.Fix += "; or add an operation block to " + c.File + " (already written), then rizome change --update"
+			}
+			return nil, failed
+		}
 	}
 	return res, nil
 }
@@ -437,17 +469,30 @@ func (p *Project) fillChangeset(ctx context.Context, b *Branch, c *changeset.Cha
 	if b.Theirs != b.Base {
 		c.Rebased = "base taken from " + b.Base.Source.Name
 	}
-	plan, errs := p.PlanTrees(ctx, b.Base.Schema, b.Cur.Schema)
-	if len(errs) > 0 {
-		return errs
+	var failed model.Errors
+	var hazards []postgres.Hazard
+	checks := []string{"plan validated on scratch DB"}
+	if o := c.Operation; o != nil {
+		if n := c.Node(o.Node); n != nil {
+			o.From, o.To = n.Base, n.New
+		}
+		if errs := operationError(c); len(errs) > 0 {
+			return errs
+		}
+		c.Plan, c.Cost, hazards = "", "one-time operation · 1 transaction", []postgres.Hazard{operationHazard(c)}
+		checks = []string{"the operation runs instead of a generated plan; rizome verify checks its end state"}
+	} else if plan, errs := p.planLoaded(ctx, b.Base, b.Cur); len(errs) > 0 {
+		failed = errs
+		c.Plan, c.Cost = "", "no generated plan"
+		checks = []string{"no generated plan"}
+	} else {
+		c.Plan, c.Cost, hazards = plan.SQL(), plan.Cost, plan.Hazards
 	}
-	c.Plan, c.Cost = plan.SQL(), plan.Cost
 	c.Hazards = []string{}
-	for _, h := range plan.Hazards {
+	for _, h := range hazards {
 		c.Hazards = append(c.Hazards, h.Type+": "+h.Message)
 	}
 	c.Gates = []string{}
-	checks := []string{"plan validated on scratch DB"}
 	if b.Cur.Tree.Verified {
 		checks = append(checks, "plpgsql_check available")
 	} else {
@@ -466,5 +511,13 @@ func (p *Project) fillChangeset(ctx context.Context, b *Branch, c *changeset.Cha
 		}
 	}
 	c.Diagram = Diagram(b.Base.Tree, b.Cur.Tree, c.Nodes)
-	return nil
+	return failed
+}
+
+// needsOperation reports whether a changeset without a plan is still written,
+// so the operation block has somewhere to go.
+func needsOperation(c *changeset.Changeset, errs model.Errors) bool {
+	return c.Operation == nil && len(c.Nodes) > 0 && !slices.ContainsFunc(errs, func(e *model.Error) bool {
+		return e.Code != postgres.CodePartitionChange && e.Code != postgres.CodeDomainType && e.Code != postgres.CodeEnumInDomain
+	})
 }

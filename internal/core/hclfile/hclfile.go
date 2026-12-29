@@ -49,6 +49,15 @@ func Heredoc(marker, text string) string {
 	return "<<" + marker + "\n" + escape(strings.TrimRight(text, "\n")) + "\n" + marker
 }
 
+// SQL renders SQL as a heredoc whose marker no line of it repeats.
+func SQL(text string) string {
+	marker := "SQL"
+	for slices.ContainsFunc(strings.Split(text, "\n"), func(l string) bool { return strings.TrimSpace(l) == marker }) {
+		marker += "_"
+	}
+	return Heredoc(marker, text)
+}
+
 // Writer builds HCL text with aligned attributes.
 type Writer struct {
 	b      strings.Builder

@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/eularixs/rizome/adapters/postgres"
+	"github.com/eularixs/rizome/internal/core/changeset"
 	"github.com/eularixs/rizome/internal/core/model"
 	"github.com/eularixs/rizome/internal/core/profile"
 )
@@ -22,7 +24,9 @@ type VerifyResult struct {
 	Functions []postgres.FunctionIssue `json:"function_issues,omitempty"`
 	Profiles  []*profile.Resolution    `json:"profiles,omitempty"`
 	Overrides []string                 `json:"overrides_verified,omitempty"`
-	Errors    model.Errors             `json:"errors,omitempty"`
+
+	Operations []string     `json:"operations_verified,omitempty"`
+	Errors     model.Errors `json:"errors,omitempty"`
 }
 
 // Verify runs everything CI needs: changesets match schema/, bases match
@@ -42,7 +46,14 @@ func (p *Project) Verify(ctx context.Context, ref string) (*VerifyResult, model.
 	if len(errs) > 0 {
 		return nil, errs
 	}
-	r.Overrides, r.Errors = verified, append(r.Errors, mismatches...)
+	for _, slug := range verified {
+		if slices.ContainsFunc(b.Own, func(c *changeset.Changeset) bool { return c.Slug == slug && c.Operation != nil }) {
+			r.Operations = append(r.Operations, slug)
+		} else {
+			r.Overrides = append(r.Overrides, slug)
+		}
+	}
+	r.Errors = append(r.Errors, mismatches...)
 	issues, errs := p.CheckFunctions(ctx, b.Cur)
 	if len(errs) > 0 {
 		return nil, errs
