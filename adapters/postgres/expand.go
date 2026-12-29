@@ -331,7 +331,7 @@ func inspectColumn(ctx context.Context, q queryer, c ExpandColumn) (*ColumnFacts
 	}
 
 	err = each(ctx, q, `SELECT tgname::text FROM pg_trigger WHERE tgrelid = $1 AND NOT tgisinternal AND tgtype & 16 <> 0
-		AND tgenabled <> 'D' AND array_length(tgattr::int2[], 1) IS NULL AND tgname NOT IN ('`+syncTrigger+`', '`+retireTrigger+`')
+		AND tgenabled <> 'D' AND cardinality(tgattr::int2[]) = 0 AND tgname NOT IN ('`+syncTrigger+`', '`+retireTrigger+`')
 		ORDER BY 1`, rel, func(r *sql.Rows) error {
 		var s string
 		err := r.Scan(&s)
