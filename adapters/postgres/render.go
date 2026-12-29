@@ -103,6 +103,9 @@ func annotationLines(n *model.Node, indent string, element bool) string {
 	for _, r := range n.Requires {
 		b.WriteString(indent + "-- @rizome:requires " + r.SQL + "\n" + indent + "--   | " + r.Message + "\n")
 	}
+	for _, r := range n.Gates {
+		b.WriteString(indent + "-- @rizome:assert " + r.SQL + "\n" + indent + "--   | " + r.Message + "\n")
+	}
 	return b.String()
 }
 

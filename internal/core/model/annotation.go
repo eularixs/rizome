@@ -34,10 +34,7 @@ var (
 )
 
 // P0 annotations, and the ones the PRD defines for later releases.
-var (
-	knownAnnotations = map[string]bool{"feature": true, "uses": true, "online": true, "requires": true, "renamed-from": true}
-	laterAnnotations = map[string]bool{"assert": true}
-)
+var knownAnnotations = map[string]bool{"feature": true, "uses": true, "online": true, "requires": true, "assert": true, "renamed-from": true}
 
 // ParseAnnotations turns a run of comments into annotations. Plain comments
 // are ignored. A comment starting with "|" right after an annotation
@@ -62,15 +59,9 @@ func ParseAnnotations(comments []Comment) ([]Annotation, Errors) {
 			continue
 		}
 		name, value := m[2], strings.TrimSpace(m[3])
-		switch {
-		case laterAnnotations[name]:
-			errs = append(errs, &Error{Code: CodeUnsupportedAnnot, Pos: c.Pos,
-				Msg: "annotation @rizome:" + name + " is not supported in this release", Fix: "remove it"})
-			last = -1
-			continue
-		case !knownAnnotations[name]:
+		if !knownAnnotations[name] {
 			errs = append(errs, &Error{Code: CodeUnknownAnnotation, Pos: c.Pos,
-				Msg: "unknown annotation @" + m[1] + ":" + name, Fix: "use one of feature, uses, online, requires, renamed-from"})
+				Msg: "unknown annotation @" + m[1] + ":" + name, Fix: "use one of feature, uses, online, requires, assert, renamed-from"})
 			last = -1
 			continue
 		}
@@ -130,6 +121,14 @@ func Apply(n *Node, anns []Annotation, t Target) Errors {
 				continue
 			}
 			n.Requires = append(n.Requires, r)
+		case "assert":
+			r, ok := splitRequirement(a.Value)
+			if !ok {
+				bad(a, CodeBadAnnotation, "@rizome:assert needs a query and a message",
+					"write -- @rizome:assert <sql> | <message>")
+				continue
+			}
+			n.Gates = append(n.Gates, r)
 		case "renamed-from":
 			kind, ok := ParseID(a.Value)
 			schema, rest, _ := strings.Cut(strings.TrimPrefix(a.Value, string(kind)+":"), ".")

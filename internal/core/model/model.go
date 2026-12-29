@@ -70,6 +70,7 @@ type Node struct {
 	Uses        []string
 	Online      bool
 	Requires    []Requirement
+	Gates       []Requirement
 	RenamedFrom string
 
 	// Stmt is the statement that creates this node. Columns and constraints

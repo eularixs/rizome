@@ -83,6 +83,15 @@ func printCheck(w io.Writer, r *app.CheckResult) {
 				fprintf(w, "  ! %s: %s\n", h.Type, h.Message)
 			}
 		}
+	}
+	if len(r.Gates) > 0 {
+		fprintf(w, "\ngates (checked on the target by plan and apply):\n")
+		rows = nil
+		for _, g := range r.Gates {
+			rows = append(rows, []string{g.Node, g.SQL + " | " + g.Message})
+		}
+		table(w, rows)
+	} else if r.Plan != nil {
 		fprintf(w, "gates: none\n")
 	}
 	if len(r.Profiles) > 0 {

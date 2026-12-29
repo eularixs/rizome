@@ -199,6 +199,7 @@ type CheckResult struct {
 	PlanSQL    string          `json:"plan_sql,omitempty"`
 	Conflicts  []Conflict      `json:"conflicts,omitempty"`
 	Profiles   []ProfileImpact `json:"profiles,omitempty"`
+	Gates      []Gate          `json:"gates,omitempty"`
 	Errors     model.Errors    `json:"errors,omitempty"`
 	Warnings   model.Errors    `json:"warnings,omitempty"`
 }
@@ -222,7 +223,8 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, mode
 	if len(errs) > 0 {
 		return nil, errs
 	}
-	r := &CheckResult{Ref: b.Ref, Base: b.Base.Source.Name, Changes: b.Changes, Profiles: b.Impact(), Warnings: b.Cur.Tree.Warnings}
+	r := &CheckResult{Ref: b.Ref, Base: b.Base.Source.Name, Changes: b.Changes, Profiles: b.Impact(), Warnings: append(slices.Clone(b.Cur.Tree.Warnings), triggerWarnings(b)...)}
+	r.Gates = changedGates(b.Cur.Tree, b.Changes)
 	for _, ch := range b.Changes {
 		if ch.Op == "recreated" {
 			r.Dependents = append(r.Dependents, Dependent{Node: ch.ID, Pos: b.pos(ch.ID), Change: ch.Change})
@@ -449,6 +451,9 @@ func (p *Project) fillChangeset(ctx context.Context, b *Branch, c *changeset.Cha
 		if n := b.Cur.Tree.Nodes[id]; n != nil {
 			for _, r := range n.Requires {
 				c.Requires = append(c.Requires, r.SQL+" | "+r.Message)
+			}
+			for _, g := range n.Gates {
+				c.Gates = append(c.Gates, g.SQL+" | "+g.Message)
 			}
 		}
 	}

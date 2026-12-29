@@ -67,6 +67,13 @@ func printPlan(w io.Writer, r *app.PlanResult) {
 		}
 	}
 	fprintf(w, "requires  %d/%d met\n", okReq, len(r.Requirements))
+	okGates := 0
+	for _, q := range r.Gates {
+		if q.OK {
+			okGates++
+		}
+	}
+	fprintf(w, "gates     %d/%d passed\n", okGates, len(r.Gates))
 	if r.DiffersFromReviewed != nil {
 		fprintf(w, "differs from reviewed plan? %v\n", *r.DiffersFromReviewed)
 	}
@@ -139,6 +146,7 @@ func planCmd(g *globals) *cobra.Command {
 			if f.out != "" {
 				next += " --plan " + f.out
 			}
+			o.warnings = r.Warnings
 			return o.done(r, r.Errors, false, func(w io.Writer) { printPlan(w, r) }, next)
 		},
 	}

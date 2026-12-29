@@ -177,10 +177,12 @@ type PlanResult struct {
 	Bases               map[string]string   `json:"bases"` // node -> hash recorded on the target before the change
 	Changes             []graph.Change      `json:"changes"`
 	Requirements        []RequirementResult `json:"requirements"`
+	Gates               []RequirementResult `json:"gates"`
 	Plan                *postgres.Plan      `json:"plan"`
 	SQL                 string              `json:"sql"`
 	DiffersFromReviewed *bool               `json:"differs_from_reviewed,omitempty"`
 	Errors              model.Errors        `json:"errors,omitempty"`
+	Warnings            model.Errors        `json:"warnings,omitempty"`
 }
 
 // RequirementResult is one @rizome:requires check (BD-3).
@@ -294,6 +296,7 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 			}
 		}
 	}
+	r.Gates, r.Warnings = runGates(ctx, t.DB, d.Loaded.Tree, r.Changes, live)
 
 	// Roles are cluster-level and never created by rizome (FN-6 grants).
 	// Only GRANTs on functions this target ships need their grantees there.
@@ -524,7 +527,8 @@ func (p *Project) Apply(ctx context.Context, o PlanOptions, command string) (*Ap
 		return nil, errs
 	}
 	res := &ApplyResult{PlanResult: *pr}
-	if len(pr.Errors) > 0 {
+	res.Errors, res.Warnings = append(res.Errors, res.Warnings...), nil
+	if len(res.Errors) > 0 {
 		return res, nil
 	}
 	rec := postgres.Record{Hashes: d.Hashes, Version: d.Version, Snapshot: d.Snapshot, Actor: p.author(), Command: command,

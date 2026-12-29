@@ -48,7 +48,8 @@ func TestAnnotationErrors(t *testing.T) {
 		code   string
 	}{
 		{" @rizome:colour red", KindTable, TargetStatement, CodeUnknownAnnotation},
-		{" @rizome:assert SELECT 1 | x", KindTable, TargetStatement, CodeUnsupportedAnnot},
+		{" @rizome:assert SELECT true", KindTable, TargetStatement, CodeBadAnnotation},
+		{" @rizome:assert SELECT true | x", KindColumn, TargetElement, CodeMisplacedAnnotation},
 		{" @rizome:renamed-from view:public.a", KindView, TargetStatement, CodeMisplacedAnnotation},
 		{" @rizome:renamed-from index:public.a", KindIndex, TargetStatement, CodeMisplacedAnnotation},
 		{" @rizome:renamed-from constraint:public.t.a", KindConstraint, TargetElement, CodeMisplacedAnnotation},

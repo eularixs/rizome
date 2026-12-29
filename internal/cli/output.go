@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/eularixs/rizome/internal/app"
 	"github.com/eularixs/rizome/internal/core/model"
 )
 
@@ -45,7 +46,11 @@ type out struct {
 func (o *out) done(result any, errs model.Errors, failed bool, text func(w io.Writer), next string) error {
 	blocking := errs
 	if o.strict {
-		blocking = append(blocking, o.warnings...)
+		for _, w := range o.warnings {
+			if w.Code != app.CodeTriggerOrder {
+				blocking = append(blocking, w)
+			}
+		}
 	}
 	if len(errs) > 0 {
 		next = errs[0].Fix

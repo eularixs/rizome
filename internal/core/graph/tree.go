@@ -31,6 +31,7 @@ type TreeNode struct {
 	Pos      model.Pos           `json:"pos"`
 	Online   bool                `json:"online,omitempty"`
 	Requires []model.Requirement `json:"requires,omitempty"`
+	Gates    []model.Requirement `json:"gates,omitempty"`
 	Declared []string            `json:"declared_uses,omitempty"`
 	Def      json.RawMessage     `json:"def"`
 }
@@ -44,6 +45,7 @@ func NewTree(g *Graph, order []string, verified bool, warnings model.Errors) *Tr
 			Feature: g.Feature(id), Def: n.Def}
 		if s := n.Src; s != nil {
 			tn.Own, tn.Parent, tn.Pos, tn.Online, tn.Requires, tn.Declared = s.Feature, s.Parent, s.Pos, s.Online, s.Requires, s.Uses
+			tn.Gates = s.Gates
 		}
 		t.Nodes[id] = tn
 	}
