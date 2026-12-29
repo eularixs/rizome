@@ -410,9 +410,6 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		return nil, errs
 	}
 	r.Plan, r.SQL = plan, plan.SQL()
-	if !o.Force {
-		r.Errors = append(r.Errors, hazardErrors(plan, o.AllowHazards)...)
-	}
 	chosen, uses := chooseOverride(d.Loaded.Changesets, r.Changes, o.Force)
 	r.Overrides = uses
 	if chosen != nil {
@@ -421,6 +418,9 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		if errs := p.useOverride(ctx, r, chosen, want2, run); len(errs) > 0 {
 			return nil, errs
 		}
+	}
+	if !o.Force {
+		r.Errors = append(r.Errors, hazardErrors(r.Plan, o.AllowHazards)...)
 	}
 	if o.Reviewed != "" {
 		b, err := os.ReadFile(o.Reviewed)

@@ -96,7 +96,8 @@ func TestOverride(t *testing.T) {
 	url := baseTarget(t, p)
 	o := PlanOptions{DB: url, AllowHazards: []string{"all"}}
 	pr, errs := p.Plan(ctx, o)
-	if len(errs) > 0 || len(pr.Errors) > 0 || len(pr.Overrides) != 1 || !pr.Overrides[0].Used || !strings.Contains(pr.SQL, "UPDATE account") {
+	if len(errs) > 0 || len(pr.Errors) > 0 || len(pr.Overrides) != 1 || !pr.Overrides[0].Used || !strings.Contains(pr.SQL, "UPDATE account") ||
+		!handWritten(pr) {
 		t.Fatalf("plan: %v %+v", errs, pr)
 	}
 	blocked, errs := p.Apply(ctx, PlanOptions{DB: url}, "test")
@@ -158,8 +159,127 @@ func TestOverrideRefused(t *testing.T) {
 	execSQL(t, url, "UPDATE rizome_migration.node_state SET hash = 'other' WHERE node_id = 'column:public.account.age'")
 	pr, errs := p.Plan(ctx, o)
 	if len(errs) > 0 || len(pr.Overrides) != 1 || pr.Overrides[0].Used || !strings.Contains(pr.Overrides[0].Reason, "not at the base") ||
-		strings.Contains(pr.SQL, "CASE WHEN") {
+		strings.Contains(pr.SQL, "CASE WHEN") || handWritten(pr) {
 		t.Fatalf("not at base: %v %+v", errs, pr.Overrides)
+	}
+	execSQL(t, url, "UPDATE account SET age = '10' WHERE age = 'ten'")
+	res, errs := p.Apply(ctx, o, "test")
+	if len(errs) > 0 || !res.Applied || len(res.Overrides) != 1 || res.Overrides[0].Used || strings.Contains(res.SQL, "CASE WHEN") {
+		t.Fatalf("fall back apply: %v %+v", errs, res)
+	}
+}
+
+const deletingSQL = "DELETE FROM account;\n" + rightSQL
+
+func handWritten(r *PlanResult) bool {
+	return r.Plan != nil && slices.ContainsFunc(r.Plan.Hazards, func(h postgres.Hazard) bool { return h.Type == hazardHandWrittenSQL })
+}
+
+func otherHazards(r *PlanResult) []string {
+	var types []string
+	for _, h := range r.Plan.Hazards {
+		if h.Type != hazardHandWrittenSQL {
+			types = append(types, h.Type)
+		}
+	}
+	return types
+}
+
+func TestOverrideDeletesData(t *testing.T) {
+	ctx := context.Background()
+	p, file := overrideProject(t)
+	url := baseTarget(t, p)
+	setOverride(t, file, deletingSQL)
+
+	v, errs := p.Verify(ctx, "")
+	if len(errs) > 0 || len(v.Errors) > 0 || !slices.Equal(v.Overrides, []string{"age-is-a-number"}) {
+		t.Fatalf("verify needs no approval: %v %+v", errs, v)
+	}
+	pr, errs := p.Plan(ctx, PlanOptions{DB: url})
+	if len(errs) > 0 || !handWritten(pr) {
+		t.Fatalf("plan: %v %+v", errs, pr)
+	}
+	o := PlanOptions{DB: url, AllowHazards: otherHazards(pr)}
+	res, errs := p.Apply(ctx, o, "test")
+	if len(errs) > 0 || res.Applied || len(res.Errors) != 1 || res.Errors[0].Code != CodeHazard ||
+		!strings.HasPrefix(res.Errors[0].Msg, hazardHandWrittenSQL+": ") {
+		t.Fatalf("without approval: %v %+v", errs, res)
+	}
+	if count(t, url, "SELECT count(*) FROM account") != 2 {
+		t.Fatal("rows were deleted without approval")
+	}
+	o.AllowHazards = append(o.AllowHazards, hazardHandWrittenSQL)
+	res, errs = p.Apply(ctx, o, "test")
+	if len(errs) > 0 || len(res.Errors) > 0 || !res.Applied || count(t, url, "SELECT count(*) FROM account") != 0 {
+		t.Fatalf("with approval: %v %+v", errs, res)
+	}
+}
+
+func TestOverrideProductInstall(t *testing.T) {
+	ctx := context.Background()
+	_, root := repoProject(t, "", map[string]string{
+		"schema/account.sql":    overrideBase,
+		"profiles/main.profile": "profile \"main\" {\n  revision = 1\n  nodes = [\"*\"]\n}\n",
+	})
+	p := opened(t, root)
+	f := productFixture{dir: t.TempDir(), billing: targetDB(t, "14")}
+	key, pub, errs := Keygen(filepath.Join(f.dir, "k"))
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	release := func(name, ver string) ProductOptions {
+		t.Helper()
+		if _, errs := p.CreateVersion(ctx, "main", ver); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		if _, errs := p.Bundle(ctx, BundleOptions{Version: "main/" + ver, Out: filepath.Join(f.dir, "bundles", name), Key: key}); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		put(t, f.dir, "products/shop/"+name+".hcl", "product \"shop\" {\n  release = \""+name+"\"\n\n  database \"billing\" {\n    bundle  = \"../../bundles/"+
+			name+"/main-"+ver+".bundle\"\n    version = \"main/"+ver+"\"\n  }\n}\n")
+		s := scratch(t, "14")
+		cache := t.TempDir()
+		return ProductOptions{Release: "shop/" + name, Dir: f.dir, PubKey: pub, DBs: []string{"billing=" + f.billing},
+			Prepare: func(q *Project) {
+				q.UseScratch(s)
+				q.UseCache(cache)
+			}}
+	}
+	first := release("one", "1.0.0")
+
+	gitIn(t, root, "switch", "-c", "feature")
+	put(t, root, "schema/account.sql", overrideNext)
+	ch, errs := p.Change(ctx, ChangeOptions{Intent: "age is a number"})
+	if len(errs) > 0 || len(ch.Written) != 1 {
+		t.Fatal(errs, ch)
+	}
+	setOverride(t, filepath.Join(root, ch.Written[0]), deletingSQL)
+	gitIn(t, root, "add", "-A")
+	gitIn(t, root, "commit", "-m", "age")
+	second := release("two", "1.1.0")
+
+	r, errs := ProductInstall(ctx, first)
+	if len(errs) > 0 || len(r.Errors) > 0 || !r.Installed {
+		t.Fatalf("first: %v %+v", errs, r)
+	}
+	execSQL(t, f.billing, "INSERT INTO account VALUES (1, 'ten'), (2, '7')")
+
+	r, errs = ProductInstall(ctx, second)
+	if len(errs) > 0 || r.Installed || len(r.Errors) == 0 || r.Databases[0].Check == nil || !handWritten(r.Databases[0].Check) {
+		t.Fatalf("without approval: %v %+v", errs, r)
+	}
+	second.AllowHazards = otherHazards(r.Databases[0].Check)
+	r, errs = ProductInstall(ctx, second)
+	if len(errs) > 0 || r.Installed || len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Msg, hazardHandWrittenSQL) {
+		t.Fatalf("only the hand-written hazard left: %v %+v", errs, r)
+	}
+	if count(t, f.billing, "SELECT count(*) FROM account") != 2 {
+		t.Fatal("rows were deleted without approval")
+	}
+	second.AllowHazards = []string{"all"}
+	r, errs = ProductInstall(ctx, second)
+	if len(errs) > 0 || len(r.Errors) > 0 || !r.Installed || count(t, f.billing, "SELECT count(*) FROM account") != 0 {
+		t.Fatalf("with approval: %v %+v", errs, r)
 	}
 }
 

@@ -11,6 +11,8 @@ import (
 	"github.com/eularixs/rizome/internal/core/model"
 )
 
+const hazardHandWrittenSQL = "HAND_WRITTEN_SQL"
+
 // OverrideUse says whether a changeset's override block replaces the generated plan.
 type OverrideUse struct {
 	Changeset string `json:"changeset"`
@@ -92,7 +94,10 @@ func (p *Project) useOverride(ctx context.Context, r *PlanResult, c *changeset.C
 	if o.Want, err = postgres.ReadTarget(ctx, want.DB, o.Declared, o.Managed); err != nil {
 		return scratchErr(err)
 	}
-	r.Plan = &postgres.Plan{Steps: []postgres.Step{{Statements: statements}}, Hazards: r.Plan.Hazards, Cost: r.Plan.Cost}
+	hazard := postgres.Hazard{Type: hazardHandWrittenSQL,
+		Message: "rizome compares only the schema, so data the override of " + c.Slug + " changes or deletes is not checked"}
+	r.Plan = &postgres.Plan{Steps: []postgres.Step{{Statements: statements, Hazards: []string{hazard.Type}}},
+		Hazards: append(slices.Clip(r.Plan.Hazards), hazard), Cost: r.Plan.Cost}
 	r.SQL, r.override, r.overrideFrom = r.Plan.SQL(), &o, c
 	return nil
 }
