@@ -346,6 +346,8 @@ type TargetFacts struct {
 	Declared  Managed
 	Unmanaged map[string]*Privileges
 	Defaults  map[string][]string
+
+	Publications map[string]*Publication
 }
 
 // DefaultGrantees lists who the connected role's default privileges grant

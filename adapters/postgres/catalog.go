@@ -37,6 +37,8 @@ type Catalog struct {
 	Unmanaged  map[string]*Privileges
 	Major      int
 
+	Publications map[string]*Publication
+
 	oids map[objKey]string // catalog object -> node ID
 }
 
@@ -157,7 +159,8 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 		Functions: map[string]*Function{}, Triggers: map[string]*Trigger{}, Extensions: map[string]*Extension{}, Schemas: map[string]*Schema{},
 		Enums: map[string]*Enum{}, Domains: map[string]*Domain{}, Seqs: map[string]*Sequence{}, Matviews: map[string]*View{},
 		Policies: map[string]*Policy{}, Privs: map[string]*Privileges{}, Unmanaged: map[string]*Privileges{},
-		oids: map[objKey]string{}}
+		Publications: map[string]*Publication{},
+		oids:         map[objKey]string{}}
 	var v int
 	if err := conn.QueryRowContext(ctx, "SELECT current_setting('server_version_num')::int").Scan(&v); err != nil {
 		return nil, err
@@ -506,6 +509,9 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 		return nil, err
 	}
 	c.restrict(managed)
+	if err := c.readPublications(q); err != nil {
+		return nil, err
+	}
 
 	c.buildNodes()
 
@@ -695,6 +701,7 @@ func (c *Catalog) buildNodes() {
 		add(tg.ID, model.KindTrigger, map[string]string{"def": tg.Def, "enabled": tg.Enabled}, nil)
 		g.Use(tg.ID, tg.Table)
 	}
+	c.publicationNodes()
 }
 
 func (k *Constraint) kind() model.Kind {

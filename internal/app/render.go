@@ -159,6 +159,13 @@ func renderHCL(t *graph.Tree, keep func(string) bool) string {
 				w.Close()
 			}
 			w.Close()
+		case model.KindPublication:
+			w.Open("publication " + hclfile.Quote(strings.TrimPrefix(id, "publication:")))
+			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"uses", hclfile.List(n.Uses)},
+				[2]string{"all_tables", str(def["all_tables"])}, [2]string{"publish", stringList(def["publish"])},
+				[2]string{"via_root", str(def["via_root"])}, [2]string{"schemas", stringList(def["schemas"])},
+				[2]string{"tables", jsonList(def["tables"])})
+			w.Close()
 		case model.KindExtension:
 			w.Open("extension " + hclfile.Quote(strings.TrimPrefix(id, "extension:")))
 			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)})
@@ -166,6 +173,16 @@ func renderHCL(t *graph.Tree, keep func(string) bool) string {
 		}
 	}
 	return w.String()
+}
+
+func jsonList(v any) string {
+	var out []string
+	items, _ := v.([]any)
+	for _, i := range items {
+		b, _ := json.Marshal(i)
+		out = append(out, string(b))
+	}
+	return hclfile.List(out)
 }
 
 func str(v any) string {

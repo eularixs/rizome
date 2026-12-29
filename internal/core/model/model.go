@@ -31,11 +31,13 @@ const (
 	KindMatview    Kind = "matview"
 	KindProcedure  Kind = "procedure"
 	KindPolicy     Kind = "policy"
+
+	KindPublication Kind = "publication"
 )
 
 // Kinds lists every supported kind.
 var Kinds = []Kind{KindSchema, KindExtension, KindTable, KindColumn, KindConstraint, KindFK, KindIndex, KindView, KindFunction, KindTrigger,
-	KindEnum, KindDomain, KindSequence, KindMatview, KindProcedure, KindPolicy}
+	KindEnum, KindDomain, KindSequence, KindMatview, KindProcedure, KindPolicy, KindPublication}
 
 // Requirement is a server requirement checked at plan time (@rizome:requires).
 type Requirement struct {
@@ -100,7 +102,7 @@ type Grant struct {
 
 // ID builds a node ID: kind:schema.object(.sub).
 func ID(k Kind, schema, name, sub string) string {
-	if k == KindSchema {
+	if k == KindSchema || k == KindPublication {
 		return string(k) + ":" + name // schema:billing
 	}
 	id := string(k) + ":" + schema + "." + name
@@ -112,13 +114,13 @@ func ID(k Kind, schema, name, sub string) string {
 
 var (
 	idRe       = regexp.MustCompile(`^([a-z]+):([^.\s]+)\.([^\s]+)$`)
-	schemaIDRe = regexp.MustCompile(`^schema:[^.\s]+$`)
+	schemaIDRe = regexp.MustCompile(`^(schema|publication):[^.\s]+$`)
 )
 
 // ParseID validates a node ID and returns its kind.
 func ParseID(id string) (Kind, bool) {
-	if schemaIDRe.MatchString(id) {
-		return KindSchema, true
+	if m := schemaIDRe.FindStringSubmatch(id); m != nil {
+		return Kind(m[1]), true
 	}
 	m := idRe.FindStringSubmatch(id)
 	if m == nil || !slices.Contains(Kinds, Kind(m[1])) {

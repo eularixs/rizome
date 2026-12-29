@@ -185,6 +185,10 @@ func (c *Catalog) renderNode(id string, keep func(string) bool, ann Annotations)
 			sql += " WITH (" + t.Options + ")"
 		}
 		return Stmt{Kind: model.KindTable, Main: id, Nodes: nodes, SQL: head + sql, File: inSchema(t.Schema, "tables/"+t.Name+".sql")}, true
+	case c.Publications[id] != nil:
+		p := c.keptPublication(c.Publications[id], keep)
+		return Stmt{Kind: model.KindPublication, Main: id, Nodes: []string{id}, SQL: head + p.createSQL(),
+			File: "publications/" + p.Name + ".sql"}, true
 	case c.Policies[id] != nil:
 		p := c.Policies[id]
 		return Stmt{Kind: model.KindPolicy, Main: id, Nodes: []string{id}, SQL: head + p.createSQL(),

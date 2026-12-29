@@ -270,6 +270,9 @@ func (p *parser) statement(all []token, anns []model.Annotation) *model.Statemen
 	case c.peek().is("sequence"):
 		c.next()
 		n = p.sequence(c)
+	case c.peek().is("publication"):
+		c.next()
+		n = p.publication(c)
 	case c.peek().is("policy"):
 		c.next()
 		n = p.policy(c)

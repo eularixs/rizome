@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -201,6 +202,17 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 		}
 		return nil
 	}
+	affected := maps.Clone(enumDeps)
+	for _, id := range changed {
+		affected[id] = true
+	}
+	released, removedPublications := fromCat.releasePublications(toCat, affected)
+	for _, q := range released {
+		if err := pre(q); err != nil {
+			return nil, fail(err)
+		}
+	}
+	p.Steps[0].Statements = append(p.Steps[0].Statements, released...)
 	for _, s := range kinds.labels {
 		for _, q := range s.Statements {
 			if err := pre(q); err != nil {
@@ -237,6 +249,9 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	schemas := map[string]bool{DefaultSchema: true}
 	for _, c := range []*Catalog{fromCat, toCat} {
 		for _, n := range c.Graph.Nodes {
+			if n.Kind == model.KindPublication {
+				continue
+			}
 			schemas[strings.SplitN(strings.SplitN(n.ID, ":", 2)[1], ".", 2)[0]] = true
 		}
 	}
@@ -304,6 +319,9 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 		hazard(Hazard{Type: hazardEnumReplaced, Message: id + " loses or reorders labels, so the type is replaced; " +
 			"rows that still hold a removed label make the apply fail and roll back"})
 	}
+	for _, id := range removedPublications {
+		hazard(Hazard{Type: hazardPublicationDropped, Message: id + " is dropped; its subscribers stop receiving changes"})
+	}
 	for _, id := range p.Dropped {
 		if toCat.Matviews[id] != nil {
 			hazard(Hazard{Type: "IMPACTS_DATABASE_PERFORMANCE", Message: id + " is dropped and created again, and its query runs during the apply"})
@@ -335,6 +353,7 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	var found []Hazard
 	note := func(h Hazard) { found = append(found, h) }
 	fix := append(policyFixes(fromCat, after, toCat, note), privilegeFixes(fromCat, after, toCat, facts, note)...)
+	fix = append(fix, publicationFixes(fromCat, after, toCat, facts.Publications, note)...)
 	if len(fix) > 0 {
 		if p.Steps[0].Online {
 			p.Steps = append([]Step{{}}, p.Steps...)
@@ -512,6 +531,8 @@ func (c *Catalog) dropSQL(id string) string {
 		return "DROP SEQUENCE " + qname(s.Schema, s.Name)
 	case c.Schemas[id] != nil:
 		return "DROP SCHEMA " + QuoteIdent(c.Schemas[id].Name)
+	case c.Publications[id] != nil:
+		return "DROP " + c.Publications[id].on()
 	case c.Policies[id] != nil:
 		return "DROP POLICY " + c.Policies[id].on()
 	case c.Indexes[id] != nil:

@@ -209,7 +209,7 @@ func (s *Session) Execute(ctx context.Context, p *Plan, rec Record, o ExecuteOpt
 		default:
 			for _, q := range st.Statements {
 				if _, err := tx.ExecContext(ctx, q); err != nil {
-					return fmt.Errorf("%s: %w (%s)", firstLine(q), err, kept)
+					return statementFailed(q, err, kept)
 				}
 			}
 		}

@@ -21,6 +21,7 @@ var kindOrder = map[model.Kind]int{
 	model.KindSchema: -4, model.KindExtension: -3, model.KindEnum: -2, model.KindDomain: -1, model.KindSequence: 0,
 	model.KindFunction: 1, model.KindProcedure: 4, model.KindTable: 2,
 	model.KindView: 3, model.KindMatview: 3, model.KindIndex: 4, model.KindTrigger: 5, model.KindPolicy: 6,
+	model.KindPublication: 7,
 }
 
 // Build runs every statement of s on an empty database. State files carry

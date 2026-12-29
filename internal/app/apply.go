@@ -262,6 +262,7 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		return nil, Fail(CodeTargetDown, err.Error(), "")
 	}
 	facts.Unmanaged = maps.Clone(live.Unmanaged)
+	facts.Publications = live.Publications
 	for id, old := range renames {
 		if u := live.Unmanaged[old]; u != nil {
 			facts.Unmanaged[id] = u
