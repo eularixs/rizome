@@ -250,6 +250,28 @@ func TestRequirementIsOneReadOnlyStatement(t *testing.T) {
 	}
 }
 
+func TestRequirementTimesOut(t *testing.T) {
+	ctx := context.Background()
+	if gateTimeout != "30s" {
+		t.Fatal(gateTimeout)
+	}
+	db, err := sql.Open("pgx/v5", targetDB(t, "14"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if ok, err := requirementMet(ctx, db, "SELECT 1 WHERE current_setting('statement_timeout') = '30s'"); !ok || err != nil {
+		t.Fatal("no timeout on a requirement", ok, err)
+	}
+	old := gateTimeout
+	gateTimeout = "200ms"
+	defer func() { gateTimeout = old }()
+	ok, err := requirementMet(ctx, db, "SELECT pg_sleep(5)")
+	if ok || err == nil || err.Error() != "canceling statement due to statement timeout" {
+		t.Fatal(ok, err)
+	}
+}
+
 func mustURL(t *testing.T, u string) *url.URL {
 	t.Helper()
 	p, err := url.Parse(u)

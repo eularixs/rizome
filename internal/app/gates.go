@@ -61,12 +61,7 @@ func runGates(ctx context.Context, db *sql.DB, t *graph.Tree, changes []graph.Ch
 		}
 		msg := g.Message
 		if err != nil {
-			var pg *pgconn.PgError
-			if errors.As(err, &pg) {
-				msg += " (" + pg.Message + ")"
-			} else {
-				msg += " (" + err.Error() + ")"
-			}
+			msg += " (" + serverMessage(err).Error() + ")"
 		}
 		failed = append(failed, &model.Error{Code: CodeGate, Node: g.Node, Pos: t.Nodes[g.Node].Pos,
 			Msg: msg, Fix: "fix the data on the target so the query returns true; nothing was changed"})
@@ -96,12 +91,23 @@ func requirementMet(ctx context.Context, db *sql.DB, query string) (bool, error)
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, query, pgx.QueryExecModeDescribeExec)
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL statement_timeout = '"+gateTimeout+"'"); err != nil {
 		return false, err
 	}
+	rows, err := tx.QueryContext(ctx, query, pgx.QueryExecModeDescribeExec)
+	if err != nil {
+		return false, serverMessage(err)
+	}
 	defer func() { _ = rows.Close() }()
-	return rows.Next(), rows.Err()
+	return rows.Next(), serverMessage(rows.Err())
+}
+
+func serverMessage(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return errors.New(pg.Message)
+	}
+	return err
 }
 
 func gatePasses(ctx context.Context, db *sql.DB, query string) (bool, error) {
