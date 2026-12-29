@@ -276,6 +276,51 @@ func TestProfileRollback(t *testing.T) {
 	}
 }
 
+func TestProfileRollbackOneLineBlock(t *testing.T) {
+	dir, _ := emptyProject(t)
+	gitIn(t, dir, "init", "-q")
+	put(t, dir, "profiles/main.profile", "profile \"main\" {\n  revision = 1\n  features = [\"core\"]\n}\n")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", "p")
+	put(t, dir, "profiles/main.profile", "# keep me\nprofile \"main\" { revision = 7 } # one line\n")
+	p := opened(t, dir)
+	if _, errs := p.RollbackProfile("main", 1); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	want := "# keep me\nprofile \"main\" {\n  revision = 8\n  features = [\"core\"]\n} # one line\n"
+	if got := get(t, filepath.Join(dir, "profiles", "main.profile")); got != want {
+		t.Errorf("file:\n%q", got)
+	}
+}
+
+func TestSkillsUpdateEndMarkerFirst(t *testing.T) {
+	dir := t.TempDir()
+	if _, errs := Init(InitOptions{Dir: dir}); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	p, errs := Open(dir, io.Discard)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	const mine = "a\n<!-- rizome:end -->\nb\n<!-- rizome:begin -->\nc\n"
+	agents := filepath.Join(p.Dir, "AGENTS.md")
+	put(t, dir, "AGENTS.md", mine)
+	var first string
+	for i := range 2 {
+		if r, errs := p.UpdateSkills([]string{"codex"}); len(errs) > 0 || len(r.Written) != 1 {
+			t.Fatalf("update: %v %+v", errs, r)
+		}
+		text := get(t, agents)
+		if !strings.HasPrefix(text, mine+"\n"+agentsBegin+"\n") || !strings.HasSuffix(text, agentsEnd+"\n") {
+			t.Fatalf("run %d:\n%s", i, text)
+		}
+		if i == 1 && text != first {
+			t.Errorf("second run changed the file:\n%s", text)
+		}
+		first = text
+	}
+}
+
 func TestMatrixAndFeature(t *testing.T) {
 	ctx := context.Background()
 	dir, _ := emptyProject(t)

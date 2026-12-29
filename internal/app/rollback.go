@@ -5,10 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/eularixs/rizome/internal/core/model"
 	"github.com/eularixs/rizome/internal/core/profile"
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -59,7 +61,7 @@ func (p *Project) RollbackProfile(name string, revision int) (*RollbackResult, m
 	if err != nil {
 		return nil, Fail(CodeFiles, err.Error(), "")
 	}
-	now, diags := hclwrite.ParseConfig(src, cur.File, hcl.InitialPos)
+	now, diags := hclwrite.ParseConfig(openBlock(src, cur.File, name), cur.File, hcl.InitialPos)
 	then, more := hclwrite.ParseConfig(old, oldFile, hcl.InitialPos)
 	if diags = append(diags, more...); diags.HasErrors() {
 		return nil, Fail(CodeFiles, diags.Error(), "fix the profile file")
@@ -78,4 +80,18 @@ func (p *Project) RollbackProfile(name string, revision int) (*RollbackResult, m
 		return nil, Fail(CodeFiles, err.Error(), "")
 	}
 	return &RollbackResult{Profile: name, File: cur.File, Restored: revision, Revision: cur.Revision + 1}, nil
+}
+
+func openBlock(src []byte, file, name string) []byte {
+	f, diags := hclsyntax.ParseConfig(src, file, hcl.InitialPos)
+	if diags.HasErrors() {
+		return src
+	}
+	for _, b := range f.Body.(*hclsyntax.Body).Blocks {
+		open, end := b.OpenBraceRange, b.CloseBraceRange
+		if b.Type == "profile" && slices.Equal(b.Labels, []string{name}) && open.Start.Line == end.Start.Line {
+			return slices.Concat(src[:open.End.Byte], []byte("\n"), src[open.End.Byte:end.Start.Byte], []byte("\n"), src[end.Start.Byte:])
+		}
+	}
+	return src
 }

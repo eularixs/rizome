@@ -450,11 +450,17 @@ func agentsMD(path, body string) File {
 	section := agentsBegin + "\n" + body + agentsEnd + "\n"
 	b, err := os.ReadFile(path)
 	text := string(b)
+	i, j := strings.Index(text, agentsBegin), -1
+	if i >= 0 {
+		if k := strings.Index(text[i:], agentsEnd); k >= 0 {
+			j = i + k + len(agentsEnd)
+			i = strings.LastIndex(text[:i+k], agentsBegin)
+		}
+	}
 	switch {
 	case err != nil:
 		text = section
-	case strings.Contains(text, agentsBegin) && strings.Contains(text, agentsEnd):
-		i, j := strings.Index(text, agentsBegin), strings.Index(text, agentsEnd)+len(agentsEnd)
+	case j >= 0:
 		text = text[:i] + keepLocal(strings.TrimSuffix(section, "\n"), text[i:j]) + text[j:]
 	default:
 		text = strings.TrimRight(text, "\n") + "\n\n" + section
