@@ -404,8 +404,16 @@ func previousIDs(d *Desired, renames map[string]string, live *postgres.Catalog) 
 		if old := renames[id]; old != "" && n.Kind == model.KindColumn {
 			sub = old[strings.LastIndex(old, ".")+1:]
 		}
-		if prev := model.ID(n.Kind, n.Schema, table, sub); prev != id {
-			out[prev] = true
+		prev := model.ID(n.Kind, n.Schema, table, sub)
+		if prev == id {
+			continue
+		}
+		out[prev] = true
+		if live.Graph.Nodes[prev] != nil {
+			source := model.ID(model.KindTable, n.Schema, table, "")
+			for _, k := range live.DeclaredConstraints(source, n.Name, renames, func(id string) bool { return d.Hashes[id] != "" }) {
+				out[k] = true
+			}
 		}
 	}
 	return out

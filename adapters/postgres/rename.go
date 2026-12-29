@@ -111,6 +111,38 @@ func renameObjects(ctx context.Context, db *sql.DB, renames map[string]string, f
 	return out, nil
 }
 
+func (c *Catalog) DeclaredConstraints(source, name string, renames map[string]string, declared func(id string) bool) []string {
+	t := c.Tables[source]
+	if t == nil {
+		return nil
+	}
+	tableID := model.ID(model.KindTable, t.Schema, name, "")
+	after := &renamedTable{schema: t.Schema, name: name, was: t.Name, cols: map[string]string{}}
+	newName := map[string]string{}
+	for id, old := range renames {
+		if !strings.HasPrefix(id, "column:") {
+			continue
+		}
+		table, col := splitColumnID(id)
+		_, was := splitColumnID(old)
+		if table == tableID && declared(id) && hasColumn(t, was) && !hasColumn(t, col) {
+			after.cols[col], newName[was] = was, col
+		}
+	}
+	var out []string
+	for _, k := range t.Constraints {
+		cols := make([]string, len(k.columns))
+		for i, col := range k.columns {
+			cols[i] = cmp.Or(newName[col], col)
+		}
+		want, renamed := ownedName{table: after, name: k.Name, kind: k.Type, column: strings.Join(cols, "\x1f")}.renamedTo()
+		if declared(model.ID(k.kind(), t.Schema, name, k.Name)) || (renamed && declared(model.ID(k.kind(), t.Schema, name, want))) {
+			out = append(out, k.ID)
+		}
+	}
+	return out
+}
+
 func eachName(ctx context.Context, db *sql.DB, t *renamedTable, query string, out *[]ownedName) error {
 	rows, err := db.QueryContext(ctx, query, t.schema, t.name)
 	if err != nil {

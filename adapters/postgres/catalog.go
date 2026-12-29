@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/eularixs/rizome/internal/core/graph"
@@ -57,6 +58,7 @@ type Constraint struct {
 	Type            string // p u c x f
 	Def             string // pg_get_constraintdef
 	cols, col1      int
+	columns         []string
 }
 
 // Index is a standalone index node (not backing a constraint).
@@ -266,14 +268,21 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 
 	// Constraints. NOT NULL constraints (PG18 'n') are read from attnotnull.
 	err = q(`SELECT co.oid::bigint, co.conrelid::bigint, co.conname, co.contype::text, pg_get_constraintdef(co.oid, true),
-		coalesce(array_length(co.conkey, 1), 0), coalesce(co.conkey[1], 0), co.conindid::bigint
+		coalesce(array_length(co.conkey, 1), 0), coalesce(co.conkey[1], 0), co.conindid::bigint, coalesce(array_to_string(co.conkey, ','), '')
 		FROM pg_constraint co JOIN pg_class c ON c.oid = co.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE co.contype IN ('p', 'u', 'c', 'x', 'f') AND c.relkind = 'r' AND `+userSchemas+`
 		ORDER BY 2, 3`, func(r *sql.Rows) error {
 		var oid, rel, idx int64
 		k := &Constraint{}
-		if err := r.Scan(&oid, &rel, &k.Name, &k.Type, &k.Def, &k.cols, &k.col1, &idx); err != nil {
+		var nums string
+		if err := r.Scan(&oid, &rel, &k.Name, &k.Type, &k.Def, &k.cols, &k.col1, &idx, &nums); err != nil {
 			return err
+		}
+		for _, s := range strings.Split(nums, ",") {
+			num, _ := strconv.Atoi(s)
+			if col := colByNum[rel][num]; col != nil {
+				k.columns = append(k.columns, col.Name)
+			}
 		}
 		t := c.Tables[relOID[rel]]
 		if t == nil {

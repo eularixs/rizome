@@ -186,3 +186,133 @@ func TestRenameThroughVersionPlanApply(t *testing.T) {
 		})
 	}
 }
+
+func unrecorded(t *testing.T, v, schema, setup string) (*ApplyResult, *sql.DB) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range map[string]string{"rizome.hcl": "project \"t\" {\n  postgres = \"" + v + "\"\n}\n", "schema/t.sql": schema} {
+		f := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, errs := Open(dir, io.Discard)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	p.UseScratch(scratch(t, "18"))
+	p.UseScratch(scratch(t, "14"))
+	url := targetDB(t, v)
+	db, _ := sql.Open("pgx/v5", url)
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(setup); err != nil {
+		t.Fatal(err)
+	}
+	r, errs := p.Apply(context.Background(), PlanOptions{DB: url}, "test")
+	if len(errs) > 0 || len(r.Errors) > 0 || !r.Applied {
+		t.Fatalf("apply: %v\n%v\n%s", errs, r.Errors, r.SQL)
+	}
+	return r, db
+}
+
+func wantCounts(t *testing.T, db *sql.DB, plan string, want map[string]int) {
+	t.Helper()
+	for query, n := range want {
+		var got int
+		if err := db.QueryRow(query).Scan(&got); err != nil || got != n {
+			t.Errorf("%s = %d, %v, want %d\n%s", query, got, err, n, plan)
+		}
+	}
+}
+
+func TestRenameOnUnrecordedTarget(t *testing.T) {
+	const before = `CREATE TABLE post (a int, b int, title text, PRIMARY KEY (a, b), UNIQUE (a, title));
+CREATE TABLE tag (a int, label text, UNIQUE (a, label));
+CREATE TABLE author (id int PRIMARY KEY);
+CREATE TABLE note (author_id int, FOREIGN KEY (author_id) REFERENCES author (id));
+`
+	const after = `-- @rizome:renamed-from table:public.post
+CREATE TABLE article (a int, b int,
+  -- @rizome:renamed-from column:public.post.title
+  headline text, PRIMARY KEY (a, b), UNIQUE (a, headline));
+CREATE TABLE tag (a int,
+  -- @rizome:renamed-from column:public.tag.label
+  name text, UNIQUE (a, name));
+CREATE TABLE author (id int PRIMARY KEY);
+-- @rizome:renamed-from table:public.note
+CREATE TABLE remark (author_id int, FOREIGN KEY (author_id) REFERENCES author (id));
+`
+	for _, v := range []string{"14", "18"} {
+		t.Run("pg"+v, func(t *testing.T) {
+			r, db := unrecorded(t, v, after, before+`ALTER TABLE post ADD COLUMN by_hand int;
+INSERT INTO post VALUES (1, 1, 'x', 7); INSERT INTO tag VALUES (1, 'y'); INSERT INTO author VALUES (1); INSERT INTO note VALUES (1)`)
+			wantCounts(t, db, r.SQL, map[string]int{
+				`SELECT count(*) FROM article WHERE headline = 'x' AND by_hand = 7`: 1,
+				`SELECT count(*) FROM tag WHERE name = 'y'`:                         1,
+				`SELECT count(*) FROM remark`:                                       1,
+				`SELECT count(*) FROM pg_constraint WHERE conrelid IN ('article'::regclass, 'tag'::regclass, 'remark'::regclass) AND contype IN ('p', 'u', 'f')`: 4,
+			})
+		})
+	}
+}
+
+func TestRenameLeavesHandMadeConstraints(t *testing.T) {
+	const before = `CREATE TABLE author (id int PRIMARY KEY);
+CREATE TABLE post (a int, b int, title text, PRIMARY KEY (a, b), UNIQUE (a, title), CONSTRAINT keep_me CHECK (a + b > 0));
+CREATE TABLE tag (a int, b int, label text, UNIQUE (a, label));
+ALTER TABLE post ADD CONSTRAINT post_check_hand CHECK (a <= b), ADD UNIQUE (b, title), ADD FOREIGN KEY (b) REFERENCES author (id);
+ALTER TABLE tag ADD CONSTRAINT tag_check_hand CHECK (a <= b), ADD UNIQUE (b, label), ADD FOREIGN KEY (b) REFERENCES author (id);
+INSERT INTO author VALUES (1); INSERT INTO post VALUES (1, 1, 'x'); INSERT INTO tag VALUES (1, 1, 'y');`
+	const after = `CREATE TABLE author (id int PRIMARY KEY);
+-- @rizome:renamed-from table:public.post
+CREATE TABLE article (a int, b int,
+  -- @rizome:renamed-from column:public.post.title
+  headline text, PRIMARY KEY (a, b), UNIQUE (a, headline), CONSTRAINT keep_me CHECK (a + b > 0));
+CREATE TABLE tag (a int, b int,
+  -- @rizome:renamed-from column:public.tag.label
+  name text, UNIQUE (a, name));
+`
+	for _, v := range []string{"14", "18"} {
+		t.Run("pg"+v, func(t *testing.T) {
+			r, db := unrecorded(t, v, after, before)
+			for _, bad := range []string{"_hand", "post_b_title_key", "post_b_fkey", "tag_b_label_key", "tag_b_fkey", "keep_me", "ADD CONSTRAINT", "DROP"} {
+				if strings.Contains(r.SQL, bad) {
+					t.Errorf("plan mentions %s:\n%s", bad, r.SQL)
+				}
+			}
+			names := func(table string) string {
+				return `SELECT count(*) FROM pg_constraint WHERE contype IN ('p', 'u', 'c', 'f') AND conrelid = '` + table + `'::regclass AND conname IN `
+			}
+			wantCounts(t, db, r.SQL, map[string]int{
+				names("article") + `('post_check_hand', 'post_b_title_key', 'post_b_fkey', 'keep_me', 'article_pkey', 'article_a_headline_key')`: 6,
+				names("tag") + `('tag_check_hand', 'tag_b_label_key', 'tag_b_fkey', 'tag_a_name_key')`:                                           4,
+				`SELECT count(*) FROM pg_constraint WHERE contype IN ('p', 'u', 'c', 'f') AND conrelid = 'article'::regclass`:                    6,
+				`SELECT count(*) FROM pg_constraint WHERE contype IN ('p', 'u', 'c', 'f') AND conrelid = 'tag'::regclass`:                        4,
+			})
+		})
+	}
+}
+
+func TestRenameKeepsTriggerOnUnrecordedTarget(t *testing.T) {
+	const function = `CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+`
+	const before = function + `CREATE TABLE post (id int);
+CREATE TRIGGER touched BEFORE UPDATE ON post FOR EACH ROW EXECUTE FUNCTION touch();`
+	const after = function + `-- @rizome:renamed-from table:public.post
+CREATE TABLE article (id int);
+CREATE TRIGGER touched BEFORE UPDATE ON article FOR EACH ROW EXECUTE FUNCTION touch();`
+	for _, v := range []string{"14", "18"} {
+		t.Run("pg"+v, func(t *testing.T) {
+			r, db := unrecorded(t, v, after, before)
+			if strings.Contains(r.SQL, "TRIGGER") {
+				t.Errorf("plan touches the trigger:\n%s", r.SQL)
+			}
+			wantCounts(t, db, r.SQL, map[string]int{
+				`SELECT count(*) FROM pg_trigger WHERE tgname = 'touched' AND tgrelid = 'article'::regclass`: 1,
+			})
+		})
+	}
+}
