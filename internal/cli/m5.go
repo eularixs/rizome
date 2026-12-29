@@ -133,6 +133,7 @@ func bundleCmd(g *globals) *cobra.Command {
 	}
 	c.Flags().StringVar(&o.Out, "out", "", "output directory (default: dist/)")
 	c.Flags().StringVar(&o.Key, "key", "", "ed25519 private key (default: $RIZOME_SIGNING_KEY)")
+	c.AddCommand(bundlePushCmd(g), bundlePullCmd(g))
 	return c
 }
 
