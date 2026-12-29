@@ -229,6 +229,27 @@ func TestDevUpFailureLeavesNothing(t *testing.T) {
 	}
 }
 
+func TestRequirementIsOneReadOnlyStatement(t *testing.T) {
+	u := targetDB(t, "14")
+	for _, mode := range []string{"", "&default_query_exec_mode=simple_protocol"} {
+		db, err := sql.Open("pgx/v5", u+mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		ok, err := requirementMet(context.Background(), db, "SELECT 1;")
+		if !ok || err != nil {
+			t.Fatal(mode, ok, err)
+		}
+		if ok, err := requirementMet(context.Background(), db, "SELECT 1; COMMIT; CREATE TABLE evil (x int)"); ok || err == nil {
+			t.Fatal(mode, "several statements ran")
+		}
+	}
+	if count(t, u, "SELECT count(*) FROM pg_class WHERE relname = 'evil'") != 0 {
+		t.Fatal("a requirement wrote to the target")
+	}
+}
+
 func mustURL(t *testing.T, u string) *url.URL {
 	t.Helper()
 	p, err := url.Parse(u)

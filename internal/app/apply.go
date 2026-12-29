@@ -291,7 +291,7 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	// Requirements are checked before any step runs (BD-3).
 	for _, id := range slices.Sorted(mapKeys(d.Hashes)) {
 		for _, req := range d.Loaded.Tree.Nodes[id].Requires {
-			ok, err := t.Requirement(ctx, req.SQL)
+			ok, err := requirementMet(ctx, t.DB, req.SQL)
 			rr := RequirementResult{Node: id, SQL: req.SQL, Message: req.Message, OK: ok && err == nil}
 			r.Requirements = append(r.Requirements, rr)
 			if !rr.OK {

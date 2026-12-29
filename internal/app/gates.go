@@ -90,6 +90,20 @@ func gateRelation(id string, n *graph.TreeNode) string {
 	return ""
 }
 
+func requirementMet(ctx context.Context, db *sql.DB, query string) (bool, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, query, pgx.QueryExecModeDescribeExec)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	return rows.Next(), rows.Err()
+}
+
 func gatePasses(ctx context.Context, db *sql.DB, query string) (bool, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
