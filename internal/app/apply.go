@@ -149,6 +149,10 @@ func (p *Project) TargetURL(db string) (string, *config.Target, model.Errors) {
 		if t.URL == "" {
 			return "", t, Fail(CodeNoTarget, "target "+db+" has no URL (is its environment variable set?)", "export the variable named in rizome.hcl")
 		}
+		if db == devTarget {
+			url, errs := p.devURL(t)
+			return url, t, errs
+		}
 		return t.URL, t, nil
 	}
 	if strings.Contains(db, "://") {
@@ -170,6 +174,7 @@ type PlanOptions struct {
 // PlanResult is rizome plan (and the first half of apply).
 type PlanResult struct {
 	Target              string              `json:"target"`
+	Database            string              `json:"database,omitempty"`
 	Major               int                 `json:"server_major"`
 	Current             state.TargetState   `json:"current"`
 	Desired             *Desired            `json:"desired"`
@@ -217,6 +222,9 @@ func (p *Project) Plan(ctx context.Context, o PlanOptions) (*PlanResult, model.E
 
 func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions, d *Desired) (*PlanResult, model.Errors) {
 	r := &PlanResult{Target: o.DB, Desired: d}
+	if o.DB == devTarget {
+		r.Database = p.devDatabase
+	}
 	major, err := postgres.ServerMajor(ctx, t.DB)
 	if err != nil {
 		return nil, Fail(CodeTargetDown, err.Error(), "")

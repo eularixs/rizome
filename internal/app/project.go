@@ -51,9 +51,11 @@ type Project struct {
 	Repo     *gitfs.Repo // nil outside Git
 	Store    *state.Store
 	Progress io.Writer // progress messages (stderr)
+	Notice   io.Writer
 	Now      func() time.Time
 
-	scratches map[int]*postgres.Scratch
+	scratches   map[int]*postgres.Scratch
+	devDatabase string
 }
 
 // Find locates rizome.hcl in dir, dir/db or a parent of dir.
@@ -88,7 +90,7 @@ func Open(dir string, log io.Writer) (*Project, model.Errors) {
 	if err != nil {
 		return nil, Fail(CodeGit, err.Error(), "")
 	}
-	return &Project{Dir: root, Cfg: cfg, Repo: repo, Store: state.Open(root), Progress: log, Now: time.Now,
+	return &Project{Dir: root, Cfg: cfg, Repo: repo, Store: state.Open(root), Progress: log, Notice: log, Now: time.Now,
 		scratches: map[int]*postgres.Scratch{}}, nil
 }
 

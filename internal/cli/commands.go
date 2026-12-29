@@ -98,6 +98,56 @@ func profileCmd(g *globals) *cobra.Command {
 	return c
 }
 
+func devCmd(g *globals) *cobra.Command {
+	c := &cobra.Command{Use: "dev", Short: "One local database per Git worktree"}
+	c.AddCommand(&cobra.Command{
+		Use:   "up",
+		Short: "Create this worktree's database from the schema at the merge base",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			o := g.out("dev up")
+			p, err := g.open(o)
+			if p == nil {
+				return err
+			}
+			r, errs := p.DevUp(cmd.Context())
+			if len(errs) > 0 {
+				return fail(o, errs)
+			}
+			return o.done(r, nil, false, func(w io.Writer) {
+				state := "created"
+				if !r.Created {
+					state = "already there"
+				}
+				fprintf(w, "database %s %s for branch %s (%s)\n", r.Database, state, r.Branch, r.MergeBase)
+			}, "rizome apply --db local")
+		},
+	}, &cobra.Command{
+		Use:   "down",
+		Short: "Drop the database that dev up created for this worktree",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			o := g.out("dev down")
+			p, err := g.open(o)
+			if p == nil {
+				return err
+			}
+			r, errs := p.DevDown(cmd.Context())
+			if len(errs) > 0 {
+				return fail(o, errs)
+			}
+			return o.done(r, nil, false, func(w io.Writer) {
+				if r.Dropped {
+					fprintf(w, "dropped database %s\n", r.Database)
+				} else {
+					fprintf(w, "database %s is already gone\n", r.Database)
+				}
+			}, "")
+		},
+	})
+	return c
+}
+
 func skillsCmd(g *globals) *cobra.Command {
 	c := &cobra.Command{Use: "skills", Short: "Agent skill and rule files"}
 	var agents string

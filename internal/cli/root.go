@@ -43,7 +43,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		planCmd(g), applyCmd(g), statusCmd(g), pullCmd(g), forceCmd(g), hashesCmd(g),
 		resolveCmd(g), versionCmd(g), diffCmd(g), bundleCmd(g), keygenCmd(g),
 		initCmd(g), hooksCmd(g), ciCmd(g), renderCmd(g), prCommentCmd(g), scratchCmd(g),
-		featureCmd(g), matrixCmd(g), profileCmd(g), skillsCmd(g),
+		featureCmd(g), matrixCmd(g), profileCmd(g), skillsCmd(g), devCmd(g),
 	} {
 		root.AddCommand(c)
 	}
@@ -73,6 +73,7 @@ func (g *globals) open(o *out) (*app.Project, error) {
 	if len(errs) > 0 {
 		return nil, o.done(nil, errs, true, nil, "")
 	}
+	p.Notice = g.stderr
 	return p, nil
 }
 

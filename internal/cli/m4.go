@@ -52,7 +52,11 @@ func (f *planFlags) prepare(g *globals, o *out) error {
 }
 
 func printPlan(w io.Writer, r *app.PlanResult) {
-	fprintf(w, "target    %s (Postgres %d)\n", r.Target, r.Major)
+	db := ""
+	if r.Database != "" {
+		db = ", database " + r.Database
+	}
+	fprintf(w, "target    %s (Postgres %d%s)\n", r.Target, r.Major, db)
 	fprintf(w, "current   %s snapshot %s\n", orNone(r.Current.Version), orNone(r.Current.Snapshot))
 	fprintf(w, "desired   %s snapshot %s\n", r.Desired.Name, r.Desired.Snapshot)
 	if len(r.Drift) == 0 {
