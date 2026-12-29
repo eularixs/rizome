@@ -55,12 +55,12 @@ func lex(src string) ([]token, *lexError) {
 		case c == ' ' || c == '\t' || c == '\r' || c == '\f':
 			i++
 		case c == '-' && i+1 < n && src[i+1] == '-':
-			j := strings.IndexByte(src[i:], '\n')
+			j := strings.IndexAny(src[i:], "\n\r")
 			if j < 0 {
 				j = n - i
 			}
 			i += j
-			emit(tComment, strings.TrimRight(src[start+2:i], "\r"), start, startLine)
+			emit(tComment, src[start+2:i], start, startLine)
 		case c == '/' && i+1 < n && src[i+1] == '*':
 			depth := 0
 			for i < n {
@@ -106,6 +106,11 @@ func lex(src string) ([]token, *lexError) {
 						continue
 					}
 					i++
+					if next := continued(src, i); backslash && next > 0 {
+						line += strings.Count(src[i:next], "\n")
+						i = next
+						continue
+					}
 					closed = true
 					break
 				}
@@ -166,6 +171,26 @@ func lex(src string) ([]token, *lexError) {
 		}
 	}
 	return toks, nil
+}
+
+func continued(src string, i int) int {
+	newline := false
+	for ; i < len(src); i++ {
+		switch c := src[i]; {
+		case c == '\n' || c == '\r':
+			newline = true
+		case c == ' ' || c == '\t' || c == '\v' || c == '\f':
+		case strings.HasPrefix(src[i:], "--"):
+			for i+1 < len(src) && src[i+1] != '\n' && src[i+1] != '\r' {
+				i++
+			}
+		case c == '\'' && newline:
+			return i + 1
+		default:
+			return 0
+		}
+	}
+	return 0
 }
 
 // dollarTag returns "$tag$" if s starts with a dollar-quote opener.

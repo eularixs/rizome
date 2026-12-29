@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/eularixs/rizome/internal/core/model"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -63,7 +64,7 @@ func Build(ctx context.Context, db *sql.DB, s *model.Schema) model.Errors {
 	for len(pending) > 0 {
 		var next []*model.Statement
 		for _, st := range pending {
-			if _, err := conn.ExecContext(ctx, st.SQL); err != nil {
+			if err := execOne(ctx, conn, st.SQL); err != nil {
 				failures[st] = err
 				next = append(next, st)
 				continue
@@ -84,7 +85,7 @@ func Build(ctx context.Context, db *sql.DB, s *model.Schema) model.Errors {
 	}
 	// Privileges and row level security last: every object exists now.
 	for _, g := range s.Grants {
-		if _, err := conn.ExecContext(ctx, g.SQL); err != nil {
+		if err := execOne(ctx, conn, g.SQL); err != nil {
 			e := statementError(g, err)
 			e.Node = g.Grant.Targets[0]
 			errs = append(errs, e)
@@ -152,4 +153,15 @@ func sortedSet(m map[string]bool) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func execOne(ctx context.Context, q queryer, statement string) error {
+	rows, err := q.QueryContext(ctx, statement, pgx.QueryExecModeExec)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+	}
+	_ = rows.Close()
+	return rows.Err()
 }

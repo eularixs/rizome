@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/eularixs/rizome/internal/core/model"
-	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -662,7 +661,7 @@ func CanonicalType(ctx context.Context, db *sql.DB, typ string) (string, error) 
 	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = public"); err != nil {
 		return "", err
 	}
-	if _, err := tx.ExecContext(ctx, "CREATE TEMP TABLE rz_type (v "+typ+"\n)", pgx.QueryExecModeExec); err != nil {
+	if err := execOne(ctx, tx, "CREATE TEMP TABLE rz_type (v "+typ+"\n)"); err != nil {
 		return "", err
 	}
 	var out string
@@ -701,7 +700,7 @@ func Conversion(ctx context.Context, db *sql.DB, c ExpandColumn) (string, error)
 		using = name
 	}
 	q := "CREATE TEMP TABLE rz_using (" + name + " " + c.From + ", rz_value " + c.To + " GENERATED ALWAYS AS (\n" + using + "\n) STORED)"
-	if _, err := tx.ExecContext(ctx, q, pgx.QueryExecModeExec); err != nil {
+	if err := execOne(ctx, tx, q); err != nil {
 		return "", err
 	}
 	var expr string
