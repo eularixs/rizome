@@ -147,7 +147,7 @@ Requirement IDs are used in the release plan. **P0** = first release, **P1** = n
 | `@engine:online` | Build an index `CONCURRENTLY`, outside the transaction | P0 |
 | `@engine:assert <sql> \| <message>` | Data gate checked before the change | P1 |
 | `@engine:requires <sql> \| <message>` | Server requirement checked at plan time | P0 |
-| `@engine:renamed-from <node>` | Rename instead of drop + add | P1 |
+| `@engine:renamed-from <node>` | Rename instead of drop + add | P0 |
 
 ### 6.3 Graph and hashing
 
@@ -543,7 +543,7 @@ Requirements marked P0, P1 and P2 in sections 6 to 10 belong to phases 1, 2 and 
 | Hidden dependencies in PL/pgSQL or dynamic SQL | A profile ships a broken function | plpgsql\_check edges + validation on every version; `EXECUTE` without `uses` warns |
 | Two state owners (planner and pgroll) | Inconsistent state after a failed rewrite | pgroll used only for rewrite class; engine records the phase; `pull` ignores pgroll objects |
 | Upstream tool slows down or changes direction | Maintenance burden | Pick an Apache-2.0 Go library so forking stays possible |
-| Renames look like drop + add | Data loss | `@engine:renamed-from` (P1); `check` flags a drop + add of the same type in one change |
+| Renames look like drop + add | Data loss | `@engine:renamed-from` (P0); `check` flags a drop + add of the same type in one change |
 | Profiles multiply | Too many versions to test | Every version is built and checked on the scratch DB in CI |
 
 ### Open questions
