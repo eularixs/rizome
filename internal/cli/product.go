@@ -45,7 +45,6 @@ func productCmd(g *globals) *cobra.Command {
 			if len(errs) > 0 {
 				return fail(out, errs)
 			}
-			out.warnings = r.Warnings
 			return out.done(r, r.Errors, false, func(w io.Writer) { printProduct(w, r) }, "")
 		},
 	}

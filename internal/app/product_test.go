@@ -42,7 +42,7 @@ func newProduct(t *testing.T) productFixture {
 	f.pub = pub
 	for name, schema := range map[string]string{
 		"billing":  "CREATE TABLE invoice (id int);\n",
-		"identity": "CREATE TABLE account (id int);\n",
+		"identity": "CREATE TABLE account (id int);\n-- @rizome:assert SELECT NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'blocked')\n--   | identity is not ready\nCREATE VIEW account_view AS SELECT id FROM account;\n",
 	} {
 		dir, p := emptyProject(t)
 		put(t, dir, "profiles/main.profile", "profile \"main\" {\n  revision = 1\n  nodes = [\"*\"]\n}\n")
@@ -137,6 +137,17 @@ func TestProductInstall(t *testing.T) {
 func TestProductInstallBlockedAndFailed(t *testing.T) {
 	ctx := context.Background()
 	f := newProduct(t)
+
+	execOn(t, f.ids, `CREATE SCHEMA blocked`)
+	gated, errs := ProductInstall(ctx, f.options(t))
+	if len(errs) > 0 || gated.Installed || len(gated.Errors) != 1 || gated.Errors[0].Code != CodeGate ||
+		gated.Errors[0].Msg != "identity: identity is not ready" || statuses(gated) != "billing=untouched identity=untouched" {
+		t.Fatalf("gate on the second: %v %+v", errs, gated)
+	}
+	if countRows(t, f.billing, stateSchemas) != 0 || countRows(t, f.ids, stateSchemas) != 0 {
+		t.Fatal("a failed gate did not stop the install")
+	}
+	execOn(t, f.ids, `DROP SCHEMA blocked`)
 
 	execOn(t, f.ids, `CREATE TABLE account (id bigint, secret text)`)
 	r, errs := ProductInstall(ctx, f.options(t))

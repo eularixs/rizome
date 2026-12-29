@@ -59,7 +59,6 @@ type ProductResult struct {
 	Installed bool             `json:"installed"`
 	Databases []*ProductStatus `json:"databases"`
 	Errors    model.Errors     `json:"-"`
-	Warnings  model.Errors     `json:"-"`
 }
 
 // ProductStatus is one database of a ProductResult.
@@ -127,7 +126,7 @@ func ProductInstall(ctx context.Context, o ProductOptions) (*ProductResult, mode
 			continue
 		}
 		res.Errors = append(res.Errors, prefix(pr.Errors, t.Name+": ")...)
-		res.Warnings = append(res.Warnings, prefix(pr.Warnings, t.Name+": ")...)
+		res.Errors = append(res.Errors, prefix(pr.Warnings, t.Name+": ")...)
 		pr.Errors, pr.Warnings = nil, nil
 		t.status.Check = pr
 		if pr.Current.Version == t.desired.Version && pr.Current.Snapshot == t.desired.Snapshot && pr.Plan.Empty() && len(pr.Changes) == 0 {
