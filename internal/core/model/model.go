@@ -60,10 +60,11 @@ type Node struct {
 	Pos    Pos
 
 	// Annotations.
-	Feature  string
-	Uses     []string
-	Online   bool
-	Requires []Requirement
+	Feature     string
+	Uses        []string
+	Online      bool
+	Requires    []Requirement
+	RenamedFrom string
 
 	// Stmt is the statement that creates this node. Columns and constraints
 	// share their table's statement.

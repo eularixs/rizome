@@ -88,6 +88,9 @@ func annotationLines(n *model.Node, indent string, element bool) string {
 	if n.Feature != "" {
 		b.WriteString(indent + "-- @rizome:feature " + n.Feature + "\n")
 	}
+	if n.RenamedFrom != "" {
+		b.WriteString(indent + "-- @rizome:renamed-from " + n.RenamedFrom + "\n")
+	}
 	if element {
 		return b.String()
 	}

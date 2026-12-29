@@ -56,9 +56,10 @@ test or a dev run at a non-local database. Scratch URLs must be localhost.
 - Node IDs: `kind:schema.object(.sub)`. Functions use regprocedure argument
   spelling: `function:public.f(integer,text)`.
 - Annotations: `-- @rizome:<name>` or `-- @engine:<name>`, P0 names `feature`,
-  `uses`, `online`, `requires`; next statement, or next column/constraint
-  inside `CREATE TABLE` (there, `feature` only). `requires` continues on a
-  `--   | message` line.
+  `uses`, `online`, `requires`, `renamed-from`; next statement, or next
+  column/constraint inside `CREATE TABLE` (there, `feature`, and
+  `renamed-from` on columns). `requires` continues on a `--   | message` line.
+  `renamed-from <old node ID>` (tables and columns) is not hashed.
 - Constraint rule: constraints inside a column definition belong to the column
   node; table-level clauses are `constraint:` nodes; FKs are always `fk:` nodes.
   Without source (pull), single-column constraints with Postgres's default

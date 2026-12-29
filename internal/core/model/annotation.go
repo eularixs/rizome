@@ -2,6 +2,7 @@ package model
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -34,8 +35,8 @@ var (
 
 // P0 annotations, and the ones the PRD defines for later releases.
 var (
-	knownAnnotations = map[string]bool{"feature": true, "uses": true, "online": true, "requires": true}
-	laterAnnotations = map[string]bool{"assert": true, "renamed-from": true}
+	knownAnnotations = map[string]bool{"feature": true, "uses": true, "online": true, "requires": true, "renamed-from": true}
+	laterAnnotations = map[string]bool{"assert": true}
 )
 
 // ParseAnnotations turns a run of comments into annotations. Plain comments
@@ -69,7 +70,7 @@ func ParseAnnotations(comments []Comment) ([]Annotation, Errors) {
 			continue
 		case !knownAnnotations[name]:
 			errs = append(errs, &Error{Code: CodeUnknownAnnotation, Pos: c.Pos,
-				Msg: "unknown annotation @" + m[1] + ":" + name, Fix: "use one of feature, uses, online, requires"})
+				Msg: "unknown annotation @" + m[1] + ":" + name, Fix: "use one of feature, uses, online, requires, renamed-from"})
 			last = -1
 			continue
 		}
@@ -86,7 +87,7 @@ func Apply(n *Node, anns []Annotation, t Target) Errors {
 		errs = append(errs, &Error{Code: code, Node: n.ID, Pos: a.Pos, Msg: msg, Fix: fix})
 	}
 	for _, a := range anns {
-		if t == TargetElement && a.Name != "feature" {
+		if t == TargetElement && a.Name != "feature" && a.Name != "renamed-from" {
 			bad(a, CodeMisplacedAnnotation, "@rizome:"+a.Name+" cannot be set on a column or constraint",
 				"move it above the CREATE statement")
 			continue
@@ -129,6 +130,24 @@ func Apply(n *Node, anns []Annotation, t Target) Errors {
 				continue
 			}
 			n.Requires = append(n.Requires, r)
+		case "renamed-from":
+			kind, ok := ParseID(a.Value)
+			schema, rest, _ := strings.Cut(strings.TrimPrefix(a.Value, string(kind)+":"), ".")
+			parts := 1
+			if n.Kind == KindColumn {
+				parts = 2
+			}
+			switch {
+			case n.Kind != KindTable && n.Kind != KindColumn:
+				bad(a, CodeMisplacedAnnotation, "@rizome:renamed-from applies to tables and columns only", "remove it")
+			case n.RenamedFrom != "":
+				bad(a, CodeBadAnnotation, "node already has renamed-from "+quote(n.RenamedFrom), "keep one @rizome:renamed-from per node")
+			case !ok || kind != n.Kind || schema != n.Schema || len(strings.Split(rest, ".")) != parts || slices.Contains(strings.Split(rest, "."), ""):
+				bad(a, CodeBadAnnotation, "renamed-from "+quote(a.Value)+" is not the ID of a "+string(n.Kind)+" in schema "+n.Schema,
+					"write the old node ID, e.g. table:public.post or column:public.post.title")
+			default:
+				n.RenamedFrom = a.Value
+			}
 		}
 	}
 	return errs

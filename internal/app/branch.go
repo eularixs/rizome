@@ -271,7 +271,7 @@ func (p *Project) PlanTrees(ctx context.Context, from, to *model.Schema) (*postg
 }
 
 // planKey covers everything a plan depends on: both sides' statements
-// (annotations included, for @rizome:online) and the Postgres major.
+// (annotations included, for @rizome:online and renamed-from) and the Postgres major.
 func planKey(major int, from, to *model.Schema) string {
 	parts := map[string][]byte{}
 	add := func(side string, s *model.Schema) {
@@ -279,6 +279,9 @@ func planKey(major int, from, to *model.Schema) string {
 			b := []byte(st.SQL)
 			for _, n := range st.Nodes {
 				b = fmt.Appendf(b, "\n%s online=%v", n.ID, n.Online)
+				if n.RenamedFrom != "" {
+					b = fmt.Appendf(b, " renamed-from=%s", n.RenamedFrom)
+				}
 			}
 			parts[side+st.Pos.String()] = b
 		}
@@ -299,7 +302,7 @@ func (p *Project) planTrees(ctx context.Context, major int, from, to *model.Sche
 		return nil, errs
 	}
 	defer toDB.Drop()
-	return postgres.MakePlan(ctx, fromDB, toDB, Declared(from, to), Online(to))
+	return postgres.MakePlan(ctx, fromDB, toDB, Declared(from, to), Online(to), to.Renames())
 }
 
 // ChangeOptions configure rizome change.

@@ -49,7 +49,14 @@ func TestAnnotationErrors(t *testing.T) {
 	}{
 		{" @rizome:colour red", KindTable, TargetStatement, CodeUnknownAnnotation},
 		{" @rizome:assert SELECT 1 | x", KindTable, TargetStatement, CodeUnsupportedAnnot},
-		{" @rizome:renamed-from column:public.t.a", KindColumn, TargetElement, CodeUnsupportedAnnot},
+		{" @rizome:renamed-from view:public.a", KindView, TargetStatement, CodeMisplacedAnnotation},
+		{" @rizome:renamed-from index:public.a", KindIndex, TargetStatement, CodeMisplacedAnnotation},
+		{" @rizome:renamed-from constraint:public.t.a", KindConstraint, TargetElement, CodeMisplacedAnnotation},
+		{" @rizome:renamed-from column:public.t.a", KindTable, TargetStatement, CodeBadAnnotation},
+		{" @rizome:renamed-from table:other.a", KindTable, TargetStatement, CodeBadAnnotation},
+		{" @rizome:renamed-from table:public.a.b", KindTable, TargetStatement, CodeBadAnnotation},
+		{" @rizome:renamed-from column:public.a", KindColumn, TargetElement, CodeBadAnnotation},
+		{" @rizome:renamed-from a", KindTable, TargetStatement, CodeBadAnnotation},
 		{" @rizome:Feature x", KindTable, TargetStatement, CodeBadAnnotation},
 		{" @rizome:online", KindTable, TargetStatement, CodeMisplacedAnnotation},
 		{" @rizome:online now", KindIndex, TargetStatement, CodeBadAnnotation},
@@ -61,7 +68,7 @@ func TestAnnotationErrors(t *testing.T) {
 	for _, c := range cases {
 		anns, errs := ParseAnnotations(comments(c.line))
 		if len(errs) == 0 {
-			errs = Apply(&Node{ID: string(c.kind) + ":public.x", Kind: c.kind}, anns, c.target)
+			errs = Apply(&Node{ID: string(c.kind) + ":public.x", Kind: c.kind, Schema: "public"}, anns, c.target)
 		}
 		if len(errs) != 1 || errs[0].Code != c.code || errs[0].Pos.Line != 1 {
 			t.Errorf("%q: got %v, want one %s at line 1", c.line, errs, c.code)

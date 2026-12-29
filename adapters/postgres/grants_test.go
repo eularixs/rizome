@@ -68,7 +68,7 @@ func TestSchemasAndGrants(t *testing.T) {
 
 		// Plans in both directions validate; the grant one carries AUTHZ_UPDATE.
 		declared := func(id string) bool { return granted.Nodes[id] != nil }
-		p, errs := MakePlan(ctx, built(t, s, plain), built(t, s, granted), declared, nil)
+		p, errs := MakePlan(ctx, built(t, s, plain), built(t, s, granted), declared, nil, nil)
 		if len(errs) > 0 {
 			t.Fatal(errs)
 		}
@@ -77,16 +77,16 @@ func TestSchemasAndGrants(t *testing.T) {
 			!strings.Contains(sql, "GRANT EXECUTE ON FUNCTION billing.total(integer) TO app_reader") || !hasHazard(p, "AUTHZ_UPDATE") {
 			t.Errorf("grant plan:\n%s", sql)
 		}
-		if p, errs = MakePlan(ctx, built(t, s, granted), built(t, s, plain), declared, nil); len(errs) > 0 {
+		if p, errs = MakePlan(ctx, built(t, s, granted), built(t, s, plain), declared, nil, nil); len(errs) > 0 {
 			t.Fatal(errs)
 		} else if !strings.Contains(p.SQL(), "GRANT EXECUTE ON FUNCTION billing.total(integer) TO PUBLIC") {
 			t.Errorf("revoke plan:\n%s", p.SQL())
 		}
-		if p, errs = MakePlan(ctx, built(t, s, granted), built(t, s, granted), declared, nil); len(errs) > 0 || !p.Empty() {
+		if p, errs = MakePlan(ctx, built(t, s, granted), built(t, s, granted), declared, nil, nil); len(errs) > 0 || !p.Empty() {
 			t.Errorf("same schema planned %v\n%s", errs, p.SQL())
 		}
 		empty := tempDB(t, s)
-		if p, errs = MakePlan(ctx, empty, built(t, s, granted), declared, nil); len(errs) > 0 {
+		if p, errs = MakePlan(ctx, empty, built(t, s, granted), declared, nil, nil); len(errs) > 0 {
 			t.Fatalf("create from nothing: %v", errs)
 		} else if !strings.Contains(p.SQL(), `CREATE SCHEMA "billing"`) {
 			t.Errorf("no CREATE SCHEMA:\n%s", p.SQL())

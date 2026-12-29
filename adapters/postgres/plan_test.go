@@ -53,7 +53,7 @@ func TestPlanAlterWithDependents(t *testing.T) {
 		after := schemaOf(t, map[string]string{"a.sql": "CREATE EXTENSION citext;\n" + strings.Replace(accountText, "email text", "email citext", 1)})
 		online := map[string]bool{"index:public.account_org_email": true}
 		declared := func(id string) bool { return before.Nodes[id] != nil || after.Nodes[id] != nil }
-		p, errs := MakePlan(context.Background(), built(t, s, before), built(t, s, after), declared, online)
+		p, errs := MakePlan(context.Background(), built(t, s, before), built(t, s, after), declared, online, nil)
 		if len(errs) > 0 {
 			t.Fatal(errs)
 		}
@@ -72,7 +72,7 @@ func TestPlanAlterWithDependents(t *testing.T) {
 func TestPlanNoChange(t *testing.T) {
 	forEachPG(t, func(t *testing.T, s *Scratch) {
 		sch := acmeSchema(t)
-		p, errs := MakePlan(context.Background(), built(t, s, sch), built(t, s, sch), func(id string) bool { return sch.Nodes[id] != nil }, nil)
+		p, errs := MakePlan(context.Background(), built(t, s, sch), built(t, s, sch), func(id string) bool { return sch.Nodes[id] != nil }, nil, nil)
 		if len(errs) > 0 {
 			t.Fatal(errs)
 		}

@@ -46,6 +46,7 @@ func ParseDir(fsys fs.FS, dir string) (*model.Schema, error) {
 		}
 	}
 	errs = append(errs, CheckGrants(s)...)
+	errs = append(errs, s.CheckRenames()...)
 	if len(errs) > 0 {
 		return s, errs
 	}

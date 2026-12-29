@@ -329,7 +329,9 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	for _, dr := range r.Drift {
 		added[dr.Node] = dr.Stored == "-"
 	}
-	keepID := func(id string) bool { _, ok := stored[id]; return ok || d.Hashes[id] != "" || added[id] }
+	renames := d.Loaded.Schema.Renames()
+	before := previousIDs(d, renames, live)
+	keepID := func(id string) bool { _, ok := stored[id]; return ok || d.Hashes[id] != "" || added[id] || before[id] }
 	keepLive := func(id string) bool {
 		if keepID(id) {
 			return true
@@ -354,7 +356,7 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		return nil, errs
 	}
 	defer want2.Drop()
-	plan, errs := postgres.MakePlan(ctx, clone, want2, declared, Online(d.Loaded.Schema))
+	plan, errs := postgres.MakePlan(ctx, clone, want2, declared, Online(d.Loaded.Schema), renames)
 	if len(errs) > 0 {
 		return nil, errs
 	}
@@ -385,6 +387,28 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		}
 	}
 	return r, nil
+}
+
+func previousIDs(d *Desired, renames map[string]string, live *postgres.Catalog) map[string]bool {
+	out := map[string]bool{}
+	for id := range d.Hashes {
+		n := d.Loaded.Schema.Nodes[id]
+		if n == nil || live.Graph.Nodes[id] != nil || (n.Kind != model.KindTable && n.Parent == "") {
+			continue
+		}
+		table, sub := n.Name, n.Sub
+		tableID := model.ID(model.KindTable, n.Schema, n.Name, "")
+		if old := renames[tableID]; old != "" && live.Graph.Nodes[tableID] == nil {
+			table = old[strings.LastIndex(old, ".")+1:]
+		}
+		if old := renames[id]; old != "" && n.Kind == model.KindColumn {
+			sub = old[strings.LastIndex(old, ".")+1:]
+		}
+		if prev := model.ID(n.Kind, n.Schema, table, sub); prev != id {
+			out[prev] = true
+		}
+	}
+	return out
 }
 
 // baseErrors is CF-5: when the target records a version, every node must

@@ -81,7 +81,7 @@ var (
 // it). to holds the desired state. declared decides constraint folding
 // (see ReadCatalog) on both sides. online lists index nodes to build
 // CONCURRENTLY in their own steps.
-func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online map[string]bool) (*Plan, model.Errors) {
+func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online map[string]bool, renames map[string]string) (*Plan, model.Errors) {
 	fail := func(err error) model.Errors {
 		return model.Errors{{Code: CodePlanFailed, Msg: err.Error(), Fix: "report this plan failure; the schemas involved build fine on their own"}}
 	}
@@ -92,6 +92,15 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	fromCat, err := ReadCatalog(ctx, from.DB, declared)
 	if err != nil {
 		return nil, fail(err)
+	}
+	renamed, err := renameObjects(ctx, from.DB, renames, fromCat, toCat)
+	if err != nil {
+		return nil, fail(err)
+	}
+	if len(renamed) > 0 {
+		if fromCat, err = ReadCatalog(ctx, from.DB, declared); err != nil {
+			return nil, fail(err)
+		}
 	}
 
 	// Pass 1 (AP-4): drop dependents of nodes whose interface changes or
@@ -126,7 +135,7 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 			}
 		}
 	}
-	p := &Plan{Steps: []Step{{}}}
+	p := &Plan{Steps: []Step{{Statements: renamed}}}
 	for i := len(order) - 1; i >= 0; i-- {
 		id := order[i]
 		if !dropSet[id] {
@@ -205,7 +214,7 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	p.Cost = cost(p)
 
 	// Validate: run the plan on the copy and compare every node with the target.
-	if err := p.runOn(ctx, from); err != nil {
+	if err := p.runOn(ctx, from, len(renamed)+len(p.Dropped)); err != nil {
 		return nil, model.Errors{{Code: CodePlanInvalid, Msg: "plan fails on the scratch copy: " + err.Error() + "\n" + p.SQL(),
 			Fix: "update or drop the dependents the error names, then rizome check"}}
 	}
@@ -314,11 +323,11 @@ func cost(p *Plan) string {
 	return strings.Join(parts, " · ")
 }
 
-// runOn executes the plan on the scratch copy (pass-1 drops already ran).
+// runOn executes the plan on the scratch copy (renames and pass-1 drops already ran).
 // Inside the transaction step, a statement that fails is retried after the
 // others, and the order that worked becomes the plan's order: pg-schema-diff
 // can emit a BEGIN ATOMIC function before a table its body reads.
-func (p *Plan) runOn(ctx context.Context, db *TempDB) error {
+func (p *Plan) runOn(ctx context.Context, db *TempDB, ran int) error {
 	for i := range p.Steps {
 		s := &p.Steps[i]
 		if s.Online {
@@ -331,7 +340,7 @@ func (p *Plan) runOn(ctx context.Context, db *TempDB) error {
 		}
 		skip := 0
 		if i == 0 {
-			skip = len(p.Dropped)
+			skip = ran
 		}
 		done := slices.Clone(s.Statements[:skip])
 		pending := s.Statements[skip:]

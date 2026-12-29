@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/eularixs/rizome/internal/core/model"
@@ -76,9 +77,13 @@ func (p *parser) table(c *cursor, st *model.Statement, all []token, anns []model
 			}
 			code = append(code, t)
 		}
-		for _, n := range p.element(s, name, code) {
+		for i, n := range p.element(s, name, code) {
 			n.Pos = p.pos(code[0])
-			p.errs = append(p.errs, model.Apply(n, elAnns, model.TargetElement)...)
+			anns := elAnns
+			if i > 0 {
+				anns = slices.DeleteFunc(slices.Clone(elAnns), func(a model.Annotation) bool { return a.Name == "renamed-from" })
+			}
+			p.errs = append(p.errs, model.Apply(n, anns, model.TargetElement)...)
 			st.Nodes = append(st.Nodes, n)
 		}
 	}
