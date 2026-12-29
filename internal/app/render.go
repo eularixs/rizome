@@ -121,10 +121,39 @@ func renderHCL(t *graph.Tree, keep func(string) bool) string {
 			w.Open("view " + hclfile.Quote(strings.TrimPrefix(id, "view:")))
 			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"uses", hclfile.List(n.Uses)}, [2]string{"query", q(str(def["query"]))})
 			w.Close()
-		case model.KindFunction:
-			w.Open("function " + hclfile.Quote(strings.TrimPrefix(id, "function:")))
+		case model.KindFunction, model.KindProcedure:
+			w.Open(string(n.Kind) + " " + hclfile.Quote(strings.TrimPrefix(id, string(n.Kind)+":")))
 			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"uses", hclfile.List(n.Uses)},
 				[2]string{"declared_uses", listOrEmpty(n.Declared)})
+			w.Close()
+		case model.KindEnum:
+			w.Open("enum " + hclfile.Quote(strings.TrimPrefix(id, "enum:")))
+			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"labels", stringList(def["labels"])})
+			w.Close()
+		case model.KindDomain:
+			w.Open("domain " + hclfile.Quote(strings.TrimPrefix(id, "domain:")))
+			nullable := ""
+			if def["not_null"] == true {
+				nullable = "false"
+			}
+			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"type", q(str(def["type"]))},
+				[2]string{"null", nullable}, [2]string{"default", q(str(def["default"]))}, [2]string{"constraints", constraintsList(def["constraints"])})
+			w.Close()
+		case model.KindSequence:
+			w.Open("sequence " + hclfile.Quote(strings.TrimPrefix(id, "sequence:")))
+			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"type", q(str(def["type"]))},
+				[2]string{"start", str(def["start"])}, [2]string{"increment", str(def["increment"])}, [2]string{"min", str(def["min"])},
+				[2]string{"max", str(def["max"])}, [2]string{"cache", str(def["cache"])}, [2]string{"cycle", str(def["cycle"])})
+			w.Close()
+		case model.KindMatview:
+			w.Open("matview " + hclfile.Quote(strings.TrimPrefix(id, "matview:")))
+			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"uses", hclfile.List(n.Uses)}, [2]string{"query", q(str(def["query"]))})
+			for _, cid := range children[id] {
+				c := t.Nodes[cid]
+				w.Open("index " + hclfile.Quote(name(cid)))
+				w.Attrs([2]string{"def", q(str(defMap(c)["def"]))}, [2]string{"online", boolStr(c.Online)}, [2]string{"feature", q(c.Own)}, [2]string{"hash", q(c.Hash)})
+				w.Close()
+			}
 			w.Close()
 		case model.KindExtension:
 			w.Open("extension " + hclfile.Quote(strings.TrimPrefix(id, "extension:")))
@@ -154,6 +183,15 @@ func listOrEmpty(xs []string) string {
 		return ""
 	}
 	return hclfile.List(xs)
+}
+
+func stringList(v any) string {
+	var out []string
+	items, _ := v.([]any)
+	for _, i := range items {
+		out = append(out, str(i))
+	}
+	return hclfile.List(out)
 }
 
 func constraintsList(v any) string {

@@ -431,7 +431,7 @@ func (p *Project) baseErrors(d *Desired, stored map[string]state.NodeState, ts s
 	}
 	var errs model.Errors
 	for id, h := range v.Nodes {
-		if s, ok := stored[id]; ok && s.Hash != h {
+		if s, ok := stored[id]; ok && s.Hash != h && s.Hash != d.Hashes[id] {
 			errs = append(errs, &model.Error{Code: CodeBaseMismatch, Node: id,
 				Msg: fmt.Sprintf("target records version %s, which pins %s, but the node is at %s", ts.Version, h, s.Hash),
 				Fix: "find who changed the target (rizome status --db), then plan again"})

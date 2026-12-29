@@ -203,7 +203,7 @@ func (p *Project) Pull(ctx context.Context, db string, dryRun bool) (*PullResult
 		}
 		if n.Renamed {
 			seqErrs = append(seqErrs, &model.Error{Code: CodeSequence, Node: n.Column,
-				Msg: "its sequence " + n.Sequence + " is not named like serial's, and state files have no CREATE SEQUENCE",
+				Msg: "its sequence " + n.Sequence + " is not named like serial's, and a column's own sequence can only be written as serial",
 				Fix: "rename it on " + db + ": ALTER SEQUENCE " + n.Sequence + " RENAME TO " + postgres.QuoteIdent(n.Want) + ", then pull again"})
 			continue
 		}
@@ -216,7 +216,11 @@ func (p *Project) Pull(ctx context.Context, db string, dryRun bool) (*PullResult
 	}
 	rendered := live.Render(order, keep, func(id string) *model.Node { return wt.Schema.Nodes[id] })
 	sdir := p.Cfg.Project.SchemaDir
-	res := &PullResult{Warnings: seqWarns}
+	unsupported, err := postgres.Unsupported(ctx, t.DB)
+	if err != nil {
+		return nil, Fail(CodeTargetDown, err.Error(), "")
+	}
+	res := &PullResult{Warnings: append(seqWarns, unsupported...)}
 	files := map[string]string{}
 
 	if len(wt.Schema.Statements) == 0 {
@@ -283,7 +287,7 @@ func (p *Project) Pull(ctx context.Context, db string, dryRun bool) (*PullResult
 		// that names several functions takes all of them along.
 		regrant := map[string]bool{}
 		for id := range changed {
-			regrant[id] = placed[id] && strings.HasPrefix(id, "function:")
+			regrant[id] = placed[id] && (strings.HasPrefix(id, "function:") || strings.HasPrefix(id, "procedure:"))
 		}
 		for grew := true; grew; {
 			grew = false
