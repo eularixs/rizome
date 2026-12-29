@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -199,6 +200,108 @@ func (g *Repo) History(dir string, found func(fs.FS) bool) error {
 		return nil
 	}
 	return err
+}
+
+// Worktree is one checkout of the repository.
+type Worktree struct {
+	Name    string
+	Path    string
+	Branch  string
+	Head    plumbing.Hash
+	Current bool
+	Err     error
+}
+
+// Worktrees lists the checkouts from Git's own files. It only reads them.
+func (g *Repo) Worktrees() ([]Worktree, error) {
+	common, err := g.commonDir()
+	if err != nil {
+		return nil, err
+	}
+	var out []Worktree
+	if filepath.Base(common) == ".git" {
+		out = append(out, g.worktree(filepath.Dir(common), common))
+	}
+	entries, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, e := range entries {
+		admin := filepath.Join(common, "worktrees", e.Name())
+		link, err := readPath(filepath.Join(admin, "gitdir"), "", admin)
+		if err != nil {
+			out = append(out, Worktree{Name: e.Name(), Err: err})
+			continue
+		}
+		w := g.worktree(filepath.Dir(link), admin)
+		w.Name = e.Name()
+		out = append(out, w)
+	}
+	return out, nil
+}
+
+func (g *Repo) worktree(dir, admin string) Worktree {
+	w := Worktree{Name: filepath.Base(dir), Path: dir, Current: samePath(dir, g.Root)}
+	if _, w.Err = os.Stat(filepath.Join(dir, ".git")); w.Err != nil {
+		return w
+	}
+	b, err := os.ReadFile(filepath.Join(admin, "HEAD"))
+	if err != nil {
+		w.Err = err
+		return w
+	}
+	head := strings.TrimSpace(string(b))
+	name, isRef := strings.CutPrefix(head, "ref: ")
+	if !isRef {
+		w.Head = plumbing.NewHash(head)
+		return w
+	}
+	w.Branch = plumbing.ReferenceName(name).Short()
+	ref, err := g.r.Reference(plumbing.ReferenceName(name), true)
+	if err != nil {
+		w.Err = fmt.Errorf("branch %s has no commit: %w", w.Branch, err)
+		return w
+	}
+	w.Head = ref.Hash()
+	return w
+}
+
+func (g *Repo) commonDir() (string, error) {
+	dot := filepath.Join(g.Root, ".git")
+	fi, err := os.Stat(dot)
+	if err != nil {
+		return "", err
+	}
+	if fi.IsDir() {
+		return dot, nil
+	}
+	admin, err := readPath(dot, "gitdir: ", g.Root)
+	if err != nil {
+		return "", err
+	}
+	common, err := readPath(filepath.Join(admin, "commondir"), "", admin)
+	if errors.Is(err, fs.ErrNotExist) {
+		return admin, nil
+	}
+	return common, err
+}
+
+func readPath(file, prefix, base string) (string, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	p := filepath.FromSlash(strings.TrimPrefix(strings.TrimSpace(string(b)), prefix))
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(base, p)
+	}
+	return filepath.Clean(p), nil
+}
+
+func samePath(a, b string) bool {
+	x, errA := filepath.EvalSymlinks(a)
+	y, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && x == y
 }
 
 // User returns the configured user.name (or "").

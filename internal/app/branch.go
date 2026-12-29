@@ -200,6 +200,8 @@ type CheckResult struct {
 	Conflicts  []Conflict      `json:"conflicts,omitempty"`
 	Profiles   []ProfileImpact `json:"profiles,omitempty"`
 	Gates      []Gate          `json:"gates,omitempty"`
+	Worktrees  []WorktreeInfo  `json:"worktrees,omitempty"`
+	Overlaps   []Overlap       `json:"overlaps,omitempty"`
 	Errors     model.Errors    `json:"errors,omitempty"`
 	Warnings   model.Errors    `json:"warnings,omitempty"`
 }
@@ -213,8 +215,9 @@ type Dependent struct {
 
 // CheckOptions configure rizome check.
 type CheckOptions struct {
-	Ref    string
-	NoPlan bool // skip the scratch plan (offline hook)
+	Ref       string
+	NoPlan    bool // skip the scratch plan (offline hook)
+	Worktrees bool
 }
 
 // Check runs rizome check: dependents, cost, hazards, conflicts, coverage.
@@ -243,6 +246,11 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, mode
 			r.Errors = append(r.Errors, errs...)
 		} else {
 			r.Plan, r.PlanSQL = plan, plan.SQL()
+		}
+	}
+	if o.Worktrees {
+		if errs := p.checkWorktrees(ctx, b, r); len(errs) > 0 {
+			return nil, errs
 		}
 	}
 	return r, nil

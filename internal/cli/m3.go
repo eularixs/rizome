@@ -26,7 +26,7 @@ func pickRef(p *app.Project, ref string, upstream bool) string {
 
 func checkCmd(g *globals) *cobra.Command {
 	var ref string
-	var upstream, strict, noPlan bool
+	var upstream, strict, noPlan, worktrees bool
 	c := &cobra.Command{
 		Use:   "check",
 		Short: "Dependents to fix, cost, hazards, gates, conflicts",
@@ -37,7 +37,7 @@ func checkCmd(g *globals) *cobra.Command {
 			if p == nil {
 				return err
 			}
-			r, errs := p.Check(cmd.Context(), app.CheckOptions{Ref: pickRef(p, ref, upstream), NoPlan: noPlan})
+			r, errs := p.Check(cmd.Context(), app.CheckOptions{Ref: pickRef(p, ref, upstream), NoPlan: noPlan, Worktrees: worktrees})
 			if len(errs) > 0 {
 				return fail(o, errs)
 			}
@@ -52,11 +52,20 @@ func checkCmd(g *globals) *cobra.Command {
 	refFlags(c, &ref, &upstream)
 	c.Flags().BoolVar(&strict, "strict", false, "treat warnings as errors (pre-push hook)")
 	c.Flags().BoolVar(&noPlan, "no-plan", false, "skip the scratch-database plan")
+	c.Flags().BoolVar(&worktrees, "worktrees", false, "compare the changes of every local Git worktree")
 	return c
 }
 
 func printCheck(w io.Writer, r *app.CheckResult) {
 	fprintf(w, "check against %s (%s)\n", r.Ref, r.Base)
+	if len(r.Worktrees) > 0 {
+		fprintf(w, "\nworktrees (%d), %d overlap(s):\n", len(r.Worktrees), len(r.Overlaps))
+		var rows [][]string
+		for _, t := range r.Worktrees {
+			rows = append(rows, []string{t.Name, joinOr(nonEmpty(t.Branch), "(detached)"), fmt.Sprintf("%d changed node(s)", t.Changes)})
+		}
+		table(w, rows)
+	}
 	if len(r.Changes) == 0 {
 		fprintf(w, "no node changes\n")
 		return

@@ -47,7 +47,7 @@ func (o *out) done(result any, errs model.Errors, failed bool, text func(w io.Wr
 	blocking := errs
 	if o.strict {
 		for _, w := range o.warnings {
-			if w.Code != app.CodeTriggerOrder {
+			if w.Code != app.CodeTriggerOrder && w.Code != app.CodeWorktreeUnreadable {
 				blocking = append(blocking, w)
 			}
 		}
