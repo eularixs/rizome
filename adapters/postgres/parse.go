@@ -54,23 +54,54 @@ func ParseDir(fsys fs.FS, dir string) (*model.Schema, error) {
 	return s, nil
 }
 
-// CheckGrants reports GRANT/REVOKE statements on functions the schema
-// does not declare.
+// CheckGrants resolves the objects of GRANT, REVOKE and row level security
+// statements and reports those the schema does not declare.
 func CheckGrants(s *model.Schema) model.Errors {
 	var errs model.Errors
 	for _, g := range s.Grants {
 		for i, id := range g.Grant.Targets {
-			if proc := "procedure:" + strings.TrimPrefix(id, "function:"); s.Nodes[id] == nil && s.Nodes[proc] != nil {
-				g.Grant.Targets[i], id = proc, proc
+			if g.Grant.RLS == "" {
+				id = resolveTarget(s, id)
+				g.Grant.Targets[i] = id
 			}
-			if s.Nodes[id] == nil {
-				errs = append(errs, &model.Error{Code: CodeUnknownTarget, Node: id, Pos: g.Pos,
-					Msg: "privileges are set on a function the schema does not declare",
-					Fix: "check the function name and argument types in " + g.Pos.String()})
+			if s.Nodes[id] != nil {
+				continue
 			}
+			kind, _, _ := strings.Cut(id, ":")
+			e := &model.Error{Code: CodeUnknownTarget, Node: id, Pos: g.Pos,
+				Msg: "privileges are set on a " + kind + " the schema does not declare",
+				Fix: "check the name in " + g.Pos.String()}
+			switch {
+			case g.Grant.RLS != "":
+				e.Msg = "row level security is set on a table the schema does not declare"
+			case kind == "function":
+				e.Fix = "check the function name and argument types in " + g.Pos.String()
+			}
+			errs = append(errs, e)
 		}
 	}
 	return errs
+}
+
+func resolveTarget(s *model.Schema, id string) string {
+	if s.Nodes[id] != nil {
+		return id
+	}
+	kind, name, _ := strings.Cut(id, ":")
+	others := map[string][]string{"function": {"procedure"}, "table": {"view", "matview", "sequence"}, "enum": {"domain"}}[kind]
+	for _, k := range others {
+		if s.Nodes[k+":"+name] != nil {
+			return k + ":" + name
+		}
+	}
+	if kind == "table" || kind == "sequence" {
+		for _, n := range s.Nodes {
+			if n.Kind == model.KindColumn && n.Schema+"."+postgresName("s", n.Name, []string{n.Sub}) == name {
+				return n.ID
+			}
+		}
+	}
+	return id
 }
 
 // CodeUnknownTarget is a GRANT on a node that does not exist.
@@ -177,6 +208,13 @@ func (p *parser) statement(all []token, anns []model.Annotation) *model.Statemen
 	}
 	head := toks[0].val
 	switch {
+	case head == "alter" && len(toks) > 1 && toks[1].val == "table" && p.rls(toks) != nil:
+		if len(anns) > 0 {
+			p.fail(first, model.CodeMisplacedAnnotation, "", "annotations cannot be set on ALTER TABLE",
+				"move them above the CREATE statement of the table")
+		}
+		st.Grant = p.rls(toks)
+		return st
 	case head == "alter" || head == "drop":
 		p.fail(first, model.CodeForbiddenStatement, "", strings.ToUpper(head)+" is not allowed in state files",
 			"describe the end state with CREATE; rizome plans the "+strings.ToUpper(head)+" for you")
@@ -232,6 +270,9 @@ func (p *parser) statement(all []token, anns []model.Annotation) *model.Statemen
 	case c.peek().is("sequence"):
 		c.next()
 		n = p.sequence(c)
+	case c.peek().is("policy"):
+		c.next()
+		n = p.policy(c)
 	case c.peek().is("materialized"):
 		c.next()
 		n = p.matview(c)

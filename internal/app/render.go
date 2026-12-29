@@ -94,7 +94,7 @@ func renderHCL(t *graph.Tree, keep func(string) bool) string {
 		switch n.Kind {
 		case model.KindTable:
 			w.Open("table " + hclfile.Quote(strings.TrimPrefix(id, "table:")))
-			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)})
+			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"rls", q(str(def["rls"]))}, [2]string{"acl", q(str(def["acl"]))})
 			for _, cid := range children[id] {
 				c := t.Nodes[cid]
 				cd := defMap(c)
@@ -110,7 +110,11 @@ func renderHCL(t *graph.Tree, keep func(string) bool) string {
 						nullable = "false"
 					}
 					w.Attrs([2]string{"type", q(fmt.Sprint(cd["type"]))}, [2]string{"null", nullable}, [2]string{"default", q(str(cd["default"]))},
-						[2]string{"constraints", constraintsList(cd["constraints"])}, [2]string{"feature", q(c.Own)}, [2]string{"hash", q(c.Hash)})
+						[2]string{"constraints", constraintsList(cd["constraints"])}, [2]string{"acl", q(str(cd["acl"]))},
+						[2]string{"sequence_acl", q(str(cd["sequence_acl"]))}, [2]string{"feature", q(c.Own)}, [2]string{"hash", q(c.Hash)})
+				case model.KindPolicy:
+					w.Attrs([2]string{"cmd", q(str(cd["cmd"]))}, [2]string{"permissive", str(cd["permissive"])}, [2]string{"roles", stringList(cd["roles"])},
+						[2]string{"using", q(str(cd["using"]))}, [2]string{"check", q(str(cd["check"]))}, [2]string{"feature", q(c.Own)}, [2]string{"hash", q(c.Hash)})
 				default:
 					w.Attrs([2]string{"def", q(str(cd["def"]))}, [2]string{"online", boolStr(c.Online)}, [2]string{"feature", q(c.Own)}, [2]string{"hash", q(c.Hash)})
 				}

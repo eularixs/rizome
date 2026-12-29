@@ -241,10 +241,10 @@ func (p *parser) funcSig(c *cursor) (string, bool) {
 	return model.ID(model.KindFunction, s, sig, ""), true
 }
 
-// grant reads GRANT privs ON FUNCTION f(args)[, ...] TO roles [WITH GRANT OPTION]
-// or REVOKE [GRANT OPTION FOR] privs ON FUNCTION ... FROM roles [CASCADE].
-// Only function privileges are part of this release (FN-6); grants on other
-// objects are P1.
+// grant reads GRANT privs ON <object>[, ...] TO roles [WITH GRANT OPTION]
+// or REVOKE [GRANT OPTION FOR] privs ON <object> ... FROM roles [CASCADE].
+// Objects are tables (and their columns), views, sequences, types, domains,
+// schemas, functions and procedures.
 func (p *parser) grant(c *cursor, revoke bool) *model.Grant {
 	verb := "GRANT"
 	if revoke {
@@ -259,22 +259,56 @@ func (p *parser) grant(c *cursor, revoke bool) *model.Grant {
 			"manage role membership outside rizome")
 		return nil
 	}
-	kind := model.KindFunction
-	if c.accept("procedure") {
-		kind = model.KindProcedure
-	} else if !c.accept("function") && !c.accept("routine") {
-		what := strings.ToUpper(c.peek().val)
-		p.fail(c.peek(), model.CodeUnsupportedStmt, "", verb+" ON "+what+" is not supported in this release; only function privileges are",
-			"remove it, or keep it outside schema/")
-		return nil
-	}
 	g := &model.Grant{Revoke: revoke}
+	var kind model.Kind
+	switch {
+	case c.accept("function") || c.accept("routine"):
+		kind = model.KindFunction
+	case c.accept("procedure"):
+		kind = model.KindProcedure
+	case c.accept("table"):
+		kind = model.KindTable
+	case c.accept("sequence"):
+		kind = model.KindSequence
+	case c.accept("type") || c.accept("domain"):
+		kind = model.KindEnum
+	case c.accept("schema"):
+		kind = model.KindSchema
+	case notPerObject[c.peek().val]:
+		p.fail(c.peek(), model.CodeUnsupportedStmt, "", verb+" ON "+strings.ToUpper(c.peek().val)+" is not supported in state files",
+			"name each object, or keep it outside schema/")
+		return nil
+	default:
+		kind = model.KindTable
+	}
 	for {
-		id, ok := p.funcSig(c)
-		if !ok {
-			return nil
+		switch kind {
+		case model.KindFunction, model.KindProcedure:
+			id, ok := p.funcSig(c)
+			if !ok {
+				return nil
+			}
+			g.Targets = append(g.Targets, string(kind)+strings.TrimPrefix(id, "function"))
+		case model.KindSchema:
+			t := c.peek()
+			name, ok := c.name()
+			if !ok {
+				p.expected(t, "schema name")
+				return nil
+			}
+			if name == DefaultSchema {
+				p.fail(t, model.CodeUnsupportedStmt, "", "privileges on schema public are not managed by rizome", "set them outside rizome")
+				return nil
+			}
+			g.Targets = append(g.Targets, model.ID(kind, name, name, ""))
+		default:
+			s, n, ok := c.qualified()
+			if !ok {
+				p.expected(c.peek(), "object name")
+				return nil
+			}
+			g.Targets = append(g.Targets, model.ID(kind, s, n, ""))
 		}
-		g.Targets = append(g.Targets, string(kind)+strings.TrimPrefix(id, "function"))
 		if !c.punct(",") {
 			break
 		}
@@ -283,25 +317,16 @@ func (p *parser) grant(c *cursor, revoke bool) *model.Grant {
 		p.expected(c.peek(), "TO or FROM")
 		return nil
 	}
-	for {
-		t := c.next()
-		switch {
-		case t.is("public"):
-		case t.is("current_user") || t.is("session_user") || t.is("current_role"):
-			p.fail(t, model.CodeUnsupportedStmt, "", strings.ToUpper(t.val)+" differs per database", "name the role")
-			return nil
-		case t.kind == tIdent || t.kind == tQuoted:
-			g.Roles = append(g.Roles, t.val)
-		default:
-			p.expected(t, "role name")
-			return nil
-		}
-		if !c.punct(",") {
-			break
-		}
+	roles, ok := p.roles(c)
+	if !ok {
+		return nil
 	}
+	g.Roles = roles
 	return g
 }
+
+var notPerObject = map[string]bool{"all": true, "database": true, "language": true, "large": true, "parameter": true,
+	"foreign": true, "tablespace": true}
 
 // multiWord are type names whose first word is not an argument name.
 var multiWord = map[string]bool{

@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS ` + StateSchema + `.node_state (
   changeset  text,
   applied_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE ` + StateSchema + `.node_state ADD COLUMN IF NOT EXISTS managed text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS ` + StateSchema + `.target (
   id         boolean PRIMARY KEY DEFAULT true CHECK (id),
   version    text,
@@ -80,14 +81,15 @@ func (t *Target) Read(ctx context.Context) (map[string]state.NodeState, state.Ta
 	if !exists {
 		return out, ts, nil // rizome never applied here
 	}
-	rows, err := t.DB.QueryContext(ctx, `SELECT node_id, hash, live_hash, coalesce(version, ''), coalesce(changeset, ''), applied_at FROM `+StateSchema+`.node_state`)
+	rows, err := t.DB.QueryContext(ctx, `SELECT node_id, hash, live_hash, coalesce(version, ''), coalesce(changeset, ''), applied_at,
+		coalesce(to_jsonb(s) ->> 'managed', '') FROM `+StateSchema+`.node_state s`)
 	if err != nil {
 		return nil, ts, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var n state.NodeState
-		if err := rows.Scan(&n.ID, &n.Hash, &n.LiveHash, &n.Version, &n.Changeset, &n.AppliedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Hash, &n.LiveHash, &n.Version, &n.Changeset, &n.AppliedAt, &n.Managed); err != nil {
 			return nil, ts, err
 		}
 		out[n.ID] = n
@@ -162,6 +164,7 @@ type Record struct {
 	Version   string
 	Snapshot  string
 	Changeset map[string]string // node -> changeset that produced it
+	Managed   Managed
 	Actor     string
 	Command   string
 	From      string
@@ -215,7 +218,7 @@ func (s *Session) Execute(ctx context.Context, p *Plan, rec Record, o ExecuteOpt
 	for _, st := range online {
 		pending[st.Node] = true
 	}
-	cat, err := ReadCatalogTx(ctx, tx, o.Declared)
+	cat, err := ReadCatalogTx(ctx, tx, o.Declared, rec.Managed)
 	if err != nil {
 		return err
 	}
@@ -230,7 +233,7 @@ func (s *Session) Execute(ctx context.Context, p *Plan, rec Record, o ExecuteOpt
 			s.audit(ctx, rec, "failed: "+err.Error())
 			return err
 		}
-		cat, err := ReadCatalog(ctx, dbOf(s), o.Declared)
+		cat, err := ReadTarget(ctx, dbOf(s), o.Declared, rec.Managed)
 		if err != nil {
 			return err
 		}
@@ -250,7 +253,7 @@ func (s *Session) runBefore(ctx context.Context, st Step, rec Record, o ExecuteO
 	if rec.Hashes[st.Node] == "" {
 		return nil
 	}
-	cat, err := ReadCatalog(ctx, s.db, o.Declared)
+	cat, err := ReadTarget(ctx, s.db, o.Declared, rec.Managed)
 	if err != nil {
 		return err
 	}
@@ -309,11 +312,11 @@ func upsert(ctx context.Context, q execer, cat *Catalog, rec Record, id string) 
 	if n == nil {
 		return fmt.Errorf("after apply, %s is missing from the database", id)
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO `+StateSchema+`.node_state (node_id, hash, live_hash, version, changeset, applied_at)
-		VALUES ($1, $2, $3, $4, $5, now())
-		ON CONFLICT (node_id) DO UPDATE SET hash = $2, live_hash = $3, version = $4, changeset = $5,
+	_, err := q.ExecContext(ctx, `INSERT INTO `+StateSchema+`.node_state (node_id, hash, live_hash, version, changeset, applied_at, managed)
+		VALUES ($1, $2, $3, $4, $5, now(), $6)
+		ON CONFLICT (node_id) DO UPDATE SET hash = $2, live_hash = $3, version = $4, changeset = $5, managed = $6,
 		  applied_at = CASE WHEN node_state.hash = $2 THEN node_state.applied_at ELSE now() END`,
-		id, rec.Hashes[id], graph.LiveHash(n), nullIf(rec.Version), nullIf(rec.Changeset[id]))
+		id, rec.Hashes[id], graph.LiveHash(n), nullIf(rec.Version), nullIf(rec.Changeset[id]), rec.Managed.recorded()[id])
 	return err
 }
 
@@ -329,8 +332,8 @@ func nullIf(s string) any {
 	return s
 }
 
-// Parents maps each column, constraint, foreign key, index and trigger to its
-// table, for drift on tables rizome manages.
+// Parents maps each column, constraint, foreign key, index, trigger and policy
+// to its table, for drift on tables rizome manages.
 func Parents(cat *Catalog) map[string]string {
 	out := map[string]string{}
 	for _, t := range cat.Tables {
@@ -346,6 +349,9 @@ func Parents(cat *Catalog) map[string]string {
 	}
 	for id, tg := range cat.Triggers {
 		out[id] = tg.Table
+	}
+	for id, p := range cat.Policies {
+		out[id] = p.Table
 	}
 	return out
 }

@@ -32,6 +32,9 @@ type Catalog struct {
 	Domains    map[string]*Domain
 	Seqs       map[string]*Sequence
 	Matviews   map[string]*View
+	Policies   map[string]*Policy
+	Privs      map[string]*Privileges
+	Unmanaged  map[string]*Privileges
 	Major      int
 
 	oids map[objKey]string // catalog object -> node ID
@@ -40,6 +43,7 @@ type Catalog struct {
 // Table is a table with its column and constraint nodes.
 type Table struct {
 	ID, Schema, Name, Options string
+	RLS                       string
 	Columns                   []*Column
 	Constraints               []*Constraint // table-level constraint and fk nodes
 }
@@ -116,6 +120,12 @@ type Declared func(id string) bool
 
 // ReadCatalog reads every user object from db.
 func ReadCatalog(ctx context.Context, db *sql.DB, declared Declared) (*Catalog, error) {
+	return ReadTarget(ctx, db, declared, nil)
+}
+
+// ReadTarget reads a target's catalog, leaving out the privileges, row level
+// security and policies that managed does not cover.
+func ReadTarget(ctx context.Context, db *sql.DB, declared Declared, managed Managed) (*Catalog, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -125,15 +135,15 @@ func ReadCatalog(ctx context.Context, db *sql.DB, declared Declared) (*Catalog, 
 	if _, err := conn.ExecContext(ctx, "SET search_path = public"); err != nil {
 		return nil, err
 	}
-	return readCatalog(ctx, conn, declared)
+	return readCatalog(ctx, conn, declared, managed)
 }
 
 // ReadCatalogTx reads the catalog inside a transaction (sees its changes).
-func ReadCatalogTx(ctx context.Context, tx *sql.Tx, declared Declared) (*Catalog, error) {
+func ReadCatalogTx(ctx context.Context, tx *sql.Tx, declared Declared, managed Managed) (*Catalog, error) {
 	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = public"); err != nil {
 		return nil, err
 	}
-	return readCatalog(ctx, tx, declared)
+	return readCatalog(ctx, tx, declared, managed)
 }
 
 type queryer interface {
@@ -141,11 +151,12 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog, error) {
+func readCatalog(ctx context.Context, conn queryer, declared Declared, managed Managed) (*Catalog, error) {
 	var err error
 	c := &Catalog{Graph: graph.New(), Tables: map[string]*Table{}, Indexes: map[string]*Index{}, Views: map[string]*View{},
 		Functions: map[string]*Function{}, Triggers: map[string]*Trigger{}, Extensions: map[string]*Extension{}, Schemas: map[string]*Schema{},
 		Enums: map[string]*Enum{}, Domains: map[string]*Domain{}, Seqs: map[string]*Sequence{}, Matviews: map[string]*View{},
+		Policies: map[string]*Policy{}, Privs: map[string]*Privileges{}, Unmanaged: map[string]*Privileges{},
 		oids: map[objKey]string{}}
 	var v int
 	if err := conn.QueryRowContext(ctx, "SELECT current_setting('server_version_num')::int").Scan(&v); err != nil {
@@ -207,18 +218,21 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 
 	// Tables and views.
 	relOID := map[int64]string{}
-	err = q(`SELECT c.oid::bigint, c.relkind::text, n.nspname, c.relname, coalesce(array_to_string(c.reloptions, ','), '')
+	err = q(`SELECT c.oid::bigint, c.relkind::text, n.nspname, c.relname, coalesce(array_to_string(c.reloptions, ','), ''),
+		c.relrowsecurity, c.relforcerowsecurity
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE c.relkind IN ('r', 'v', 'm') AND NOT c.relispartition AND `+userSchemas+` AND `+notExtMember("pg_class", "c.oid")+`
 		ORDER BY 3, 4`, func(r *sql.Rows) error {
 		var oid int64
 		var kind, schema, name, opts string
-		if err := r.Scan(&oid, &kind, &schema, &name, &opts); err != nil {
+		var rls, forced bool
+		if err := r.Scan(&oid, &kind, &schema, &name, &opts, &rls, &forced); err != nil {
 			return err
 		}
 		switch kind {
 		case "r":
-			t := &Table{ID: model.ID(model.KindTable, schema, name, ""), Schema: schema, Name: name, Options: opts}
+			t := &Table{ID: model.ID(model.KindTable, schema, name, ""), Schema: schema, Name: name, Options: opts,
+				RLS: rlsState(rls, forced)}
 			c.Tables[t.ID] = t
 			relOID[oid] = t.ID
 		case "m":
@@ -384,7 +398,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 	err = q(`SELECT p.oid::bigint, n.nspname, p.proname,
 		coalesce((SELECT string_agg(format_type(t, NULL), ',' ORDER BY o) FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY u(t, o)), ''),
 		pg_get_functiondef(p.oid), coalesce(pg_get_function_result(p.oid), ''), p.prokind::text,
-		`+aclList("coalesce(p.proacl, acldefault('f', p.proowner))")+`, `+aclList("acldefault('f', p.proowner)")+`,
+		`+aclList("coalesce(p.proacl, acldefault('f', p.proowner))", "p.proowner")+`, `+aclList("acldefault('f', p.proowner)", "p.proowner")+`,
 		l.lanname, coalesce(p.prosrc, '')
 		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
 		WHERE p.prokind IN ('f', 'p') AND NOT EXISTS (SELECT 1 FROM pg_depend i WHERE i.classid = 'pg_proc'::regclass AND i.objid = p.oid AND i.deptype = 'i')
@@ -395,12 +409,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 		if err := r.Scan(&f.oid, &schema, &name, &args, &f.Def, &f.Result, &prokind, &f.ACL, &defACL, &f.Lang, &f.Body); err != nil {
 			return err
 		}
-		switch f.ACL {
-		case defACL:
-			f.ACL = "" // default privileges (EXECUTE to PUBLIC)
-		case "":
-			f.ACL = aclNone // everything revoked
-		}
+		f.ACL = nonDefault(f.ACL, defACL)
 		kind := model.KindFunction
 		if prokind == "p" {
 			kind = model.KindProcedure
@@ -490,6 +499,14 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared) (*Catalog
 		return nil, err
 	}
 
+	if err := c.readPolicies(q, relOID, managed); err != nil {
+		return nil, err
+	}
+	if err := c.readPrivileges(q, colByNum); err != nil {
+		return nil, err
+	}
+	c.restrict(managed)
+
 	c.buildNodes()
 
 	// Edges Postgres records itself (GR-2, FN-1).
@@ -553,16 +570,6 @@ func (f *Function) grantSQL() []string {
 	return out
 }
 
-// aclList renders an ACL as sorted "grantee=PRIVILEGE[*]" entries without
-// the owner's own rows, so it reads the same whoever owns the object
-// (scratch and targets have different owners).
-func aclList(acl string) string {
-	return `coalesce((SELECT string_agg(e, ',' ORDER BY e) FROM (
-		SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
-		       || '=' || a.privilege_type || CASE WHEN a.is_grantable THEN '*' ELSE '' END AS e
-		FROM aclexplode(` + acl + `) a WHERE a.grantee <> p.proowner) x), '')`
-}
-
 func defaultConstraintName(contype, table, col string) string {
 	switch contype {
 	case "p":
@@ -590,6 +597,9 @@ func mustJSON(v any) []byte {
 func (c *Catalog) buildNodes() {
 	g := c.Graph
 	add := func(id string, k model.Kind, def, iface any) {
+		if m, ok := def.(map[string]any); ok && k != model.KindColumn && c.acl(id) != "" {
+			m["acl"] = c.acl(id)
+		}
 		d := mustJSON(def)
 		i := d
 		if iface != nil {
@@ -598,23 +608,34 @@ func (c *Catalog) buildNodes() {
 		g.Add(&graph.Node{ID: id, Kind: k, Def: d, Iface: i})
 	}
 	for _, sc := range c.Schemas {
-		add(sc.ID, model.KindSchema, map[string]string{"name": sc.Name}, nil)
+		add(sc.ID, model.KindSchema, map[string]any{"name": sc.Name}, map[string]string{"name": sc.Name})
 	}
 	for _, e := range c.Extensions {
 		add(e.ID, model.KindExtension, map[string]string{"name": e.Name, "schema": e.Schema}, map[string]string{"name": e.Name})
 	}
 	for _, t := range c.Tables {
-		add(t.ID, model.KindTable, map[string]string{"options": t.Options}, map[string]string{})
+		table := map[string]any{"options": t.Options}
+		if t.RLS != "" {
+			table["rls"] = t.RLS
+		}
+		add(t.ID, model.KindTable, table, map[string]string{})
 		for _, col := range t.Columns {
 			inline := make([][2]string, 0, len(col.Inline))
 			for _, k := range col.Inline {
 				inline = append(inline, [2]string{k.Name, k.Def})
 			}
 			slices.SortFunc(inline, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
-			add(col.ID, model.KindColumn, map[string]any{
+			def := map[string]any{
 				"type": col.Type, "collation": col.Collation, "not_null": col.NotNull, "default": col.Default,
 				"identity": col.Identity, "generated": col.Generated, "constraints": inline,
-			}, map[string]string{"type": col.Type, "collation": col.Collation})
+			}
+			if a := c.columnACL(t.ID, col.Name); a != "" {
+				def["acl"] = a
+			}
+			if a := c.acl(col.ID); a != "" {
+				def["sequence_acl"] = a
+			}
+			add(col.ID, model.KindColumn, def, map[string]string{"type": col.Type, "collation": col.Collation})
 			g.Use(col.ID, t.ID)
 		}
 		for _, k := range t.Constraints {
@@ -626,16 +647,33 @@ func (c *Catalog) buildNodes() {
 		add(ix.ID, model.KindIndex, map[string]any{"def": ix.Def, "valid": ix.Valid}, nil)
 		g.Use(ix.ID, ix.Table)
 	}
+	view := func(vw *View, k model.Kind) {
+		def := map[string]any{"query": vw.Query, "options": vw.Options, "columns": vw.Columns}
+		var acls [][2]string
+		for _, col := range vw.Columns {
+			if a := c.columnACL(vw.ID, col[0]); a != "" {
+				acls = append(acls, [2]string{col[0], a})
+			}
+		}
+		if acls != nil {
+			slices.SortFunc(acls, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
+			def["column_acl"] = acls
+		}
+		add(vw.ID, k, def, map[string]any{"columns": vw.Columns})
+	}
 	for _, vw := range c.Views {
-		add(vw.ID, model.KindView, map[string]any{"query": vw.Query, "options": vw.Options, "columns": vw.Columns},
-			map[string]any{"columns": vw.Columns})
+		view(vw, model.KindView)
 	}
 	for _, mv := range c.Matviews {
-		add(mv.ID, model.KindMatview, map[string]any{"query": mv.Query, "options": mv.Options, "columns": mv.Columns},
-			map[string]any{"columns": mv.Columns})
+		view(mv, model.KindMatview)
+	}
+	for _, p := range c.Policies {
+		add(p.ID, model.KindPolicy, map[string]any{"cmd": p.Command, "permissive": p.Permissive, "roles": p.Roles,
+			"using": p.Using, "check": p.Check}, map[string]string{})
+		g.Use(p.ID, p.Table)
 	}
 	for _, e := range c.Enums {
-		add(e.ID, model.KindEnum, map[string]any{"labels": e.Labels}, map[string]string{"name": e.Name})
+		add(e.ID, model.KindEnum, map[string]any{"labels": e.Labels}, map[string]any{"name": e.Name})
 	}
 	for _, d := range c.Domains {
 		add(d.ID, model.KindDomain, map[string]any{"type": d.Type, "collation": d.Collation, "not_null": d.NotNull,

@@ -182,7 +182,7 @@ func Resolve(name string, all map[string]*Profile, t *graph.Tree) (*Resolution, 
 		}
 		lo := LeftOut{Node: id, Reason: reason[id]}
 		r.LeftOut = append(r.LeftOut, lo)
-		if t.Nodes[id].Kind == model.KindTrigger {
+		if k := t.Nodes[id].Kind; k == model.KindTrigger || k == model.KindPolicy {
 			r.Behavioural = append(r.Behavioural, lo)
 		}
 	}

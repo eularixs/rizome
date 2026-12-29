@@ -106,7 +106,7 @@ func TestUndeclaredSchemaFails(t *testing.T) {
 
 func TestGrantParseErrors(t *testing.T) {
 	for src, code := range map[string]string{
-		"GRANT SELECT ON TABLE t TO app;":                             model.CodeUnsupportedStmt,
+		"GRANT CONNECT ON DATABASE d TO app;":                         model.CodeUnsupportedStmt,
 		"GRANT app TO bob;":                                           model.CodeUnsupportedStmt,
 		"GRANT EXECUTE ON FUNCTION f() TO CURRENT_USER;":              model.CodeUnsupportedStmt,
 		"-- @rizome:feature x\nGRANT EXECUTE ON FUNCTION f() TO app;": model.CodeMisplacedAnnotation,

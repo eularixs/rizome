@@ -53,6 +53,7 @@ func Analyze(ctx context.Context, db *TempDB, s *model.Schema) (*Analysis, model
 	}
 	a.Order = order
 	a.Hashes = cat.Graph.Compute()
+	a.Warnings = cat.sequenceWarnings(s)
 
 	for _, id := range sortedKeys(cat.Functions) {
 		f, src := cat.Functions[id], s.Nodes[id]

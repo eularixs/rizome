@@ -37,8 +37,37 @@ func (c *Catalog) Render(order []string, keep func(string) bool, ann Annotations
 		}
 		if st, ok := c.renderNode(id, keep, ann); ok {
 			out = append(out, st)
-			if f := c.Functions[id]; f != nil && f.ACL != "" {
-				out = append(out, Stmt{Kind: "grant", SQL: strings.Join(f.grantSQL(), ";\n"), File: st.File, Target: id})
+			if t := c.Tables[id]; t != nil {
+				for _, q := range t.rlsStatements() {
+					out = append(out, Stmt{Kind: "grant", SQL: q, File: st.File, Target: id})
+				}
+			}
+			if sqls := c.privilegeSQL(id, keep); len(sqls) > 0 {
+				out = append(out, Stmt{Kind: "grant", SQL: strings.Join(sqls, ";\n"), File: st.File, Target: id})
+			}
+		}
+	}
+	return out
+}
+
+func (c *Catalog) privilegeSQL(id string, keep func(string) bool) []string {
+	if f := c.Functions[id]; f != nil {
+		if f.ACL == "" {
+			return nil
+		}
+		return f.grantSQL()
+	}
+	var out []string
+	t := c.Tables[id]
+	if p := c.Privs[id]; p != nil {
+		out = p.statements(p.Object, func(col string) bool {
+			return t == nil || keep(model.ID(model.KindColumn, t.Schema, t.Name, col))
+		})
+	}
+	if t != nil {
+		for _, col := range t.Columns {
+			if p := c.Privs[col.ID]; p != nil && keep(col.ID) {
+				out = append(out, p.statements(p.Object, nil)...)
 			}
 		}
 	}
@@ -156,6 +185,10 @@ func (c *Catalog) renderNode(id string, keep func(string) bool, ann Annotations)
 			sql += " WITH (" + t.Options + ")"
 		}
 		return Stmt{Kind: model.KindTable, Main: id, Nodes: nodes, SQL: head + sql, File: inSchema(t.Schema, "tables/"+t.Name+".sql")}, true
+	case c.Policies[id] != nil:
+		p := c.Policies[id]
+		return Stmt{Kind: model.KindPolicy, Main: id, Nodes: []string{id}, SQL: head + p.createSQL(),
+			File: inSchema(p.tableSchema, "tables/"+p.tableTable+".sql")}, true
 	case c.Indexes[id] != nil:
 		ix := c.Indexes[id]
 		t := c.Tables[ix.Table]

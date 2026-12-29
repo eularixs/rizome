@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,6 +27,14 @@ func (p *Project) openTarget(ctx context.Context, db string) (*postgres.Target, 
 		return nil, Fail(CodeTargetDown, err.Error(), "check the target URL and that the database is up")
 	}
 	return t, nil
+}
+
+func recordedManaged(stored map[string]state.NodeState) postgres.Managed {
+	m := postgres.Managed{}
+	for id, s := range stored {
+		m.Add(id, s.Managed)
+	}
+	return m
 }
 
 // HashRow is one node's applied migration hash (data app contract, PRD 11).
@@ -95,7 +104,7 @@ func (p *Project) Status(ctx context.Context, db, slug string) (*StatusResult, m
 		return nil, errs
 	}
 	declared := func(id string) bool { _, ok := stored[id]; return ok || d.Loaded.Schema.Nodes[id] != nil }
-	live, err := postgres.ReadCatalog(ctx, t.DB, declared)
+	live, err := postgres.ReadTarget(ctx, t.DB, declared, recordedManaged(stored))
 	if err != nil {
 		return nil, Fail(CodeTargetDown, err.Error(), "")
 	}
@@ -183,7 +192,12 @@ func (p *Project) Pull(ctx context.Context, db string, dryRun bool) (*PullResult
 	if len(wt.Schema.Nodes) > 0 || len(stored) > 0 {
 		declared = func(id string) bool { _, ok := stored[id]; return ok || wt.Schema.Nodes[id] != nil }
 	}
-	live, err := postgres.ReadCatalog(ctx, t.DB, declared)
+	var managed postgres.Managed
+	if len(wt.Schema.Statements) > 0 {
+		managed = recordedManaged(stored)
+		maps.Copy(managed, postgres.ManagedBy(wt.Schema))
+	}
+	live, err := postgres.ReadTarget(ctx, t.DB, declared, managed)
 	if err != nil {
 		return nil, Fail(CodeTargetDown, err.Error(), "")
 	}
@@ -247,9 +261,15 @@ func (p *Project) Pull(ctx context.Context, db string, dryRun bool) (*PullResult
 			byMain[st.Main] = st
 		}
 		changed := map[string]bool{}
+		regrant := map[string]bool{}
 		for _, ch := range graph.Diff(wt.Tree, liveL.Tree) {
-			changed[ch.ID] = true
+			changed[ch.ID] = !graph.OnlySecurity(wt.Tree.Nodes[ch.ID], liveL.Tree.Nodes[ch.ID])
 			res.Changed = append(res.Changed, ch.ID)
+			if n := liveL.Tree.Nodes[ch.ID]; n != nil && n.Kind == model.KindColumn {
+				regrant[n.Parent] = true
+			} else {
+				regrant[ch.ID] = true
+			}
 		}
 		placed := map[string]bool{}
 		for _, st := range wt.Schema.Statements {
@@ -282,12 +302,12 @@ func (p *Project) Pull(ctx context.Context, db string, dryRun bool) (*PullResult
 			}
 			files[st.Pos.File] = text
 		}
-		// A changed function's privileges come from the target: drop its
-		// GRANT/REVOKE statements and write the target's after it. A statement
-		// that names several functions takes all of them along.
-		regrant := map[string]bool{}
-		for id := range changed {
-			regrant[id] = placed[id] && (strings.HasPrefix(id, "function:") || strings.HasPrefix(id, "procedure:"))
+		// A changed object's privileges and row level security come from the
+		// target: drop its GRANT, REVOKE and ALTER statements and write the
+		// target's after it. A statement that names several objects takes all
+		// of them along.
+		for id := range regrant {
+			regrant[id] = placed[id]
 		}
 		for grew := true; grew; {
 			grew = false
@@ -300,7 +320,7 @@ func (p *Project) Pull(ctx context.Context, db string, dryRun bool) (*PullResult
 				}
 			}
 		}
-		home := map[string]string{} // function -> the file that declares it
+		home := map[string]string{} // object -> the file that declares it
 		for _, st := range wt.Schema.Statements {
 			if regrant[st.Nodes[0].ID] {
 				home[st.Nodes[0].ID] = st.Pos.File

@@ -80,14 +80,24 @@ var (
 	extUpdateRe   = regexp.MustCompile(`(?is)^\s*ALTER\s+EXTENSION\s+\S+\s+UPDATE`)
 	extVersionRe  = regexp.MustCompile(`(?i)^(\s*CREATE\s+EXTENSION\s.*?)\s+VERSION\s+"[^"]*"`)
 	typeRe        = regexp.MustCompile(`(?i)^(CREATE|ALTER|DROP)\s+TYPE\s`)
+	securityRe    = regexp.MustCompile(`(?is)^\s*((GRANT|REVOKE)\s|(CREATE|ALTER|DROP)\s+POLICY\s|ALTER\s+TABLE\s.*\sROW\s+LEVEL\s+SECURITY\s*$)`)
 )
+
+func matviewRebuilt(a, b *View) bool {
+	return a.Query != b.Query || a.Options != b.Options || !slices.Equal(a.Columns, b.Columns)
+}
 
 // MakePlan plans from -> to. from must be a scratch database holding the
 // current state (it is modified: the plan is executed on it to validate
 // it). to holds the desired state. declared decides constraint folding
 // (see ReadCatalog) on both sides. online lists index nodes to build
 // CONCURRENTLY in their own steps.
-func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online map[string]bool, renames map[string]string) (*Plan, model.Errors) {
+func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online map[string]bool, renames map[string]string,
+	target ...TargetFacts) (*Plan, model.Errors) {
+	var facts TargetFacts
+	if len(target) > 0 {
+		facts = target[0]
+	}
 	fail := func(err error) model.Errors {
 		return model.Errors{{Code: CodePlanFailed, Msg: err.Error(), Fix: "report this plan failure; the schemas involved build fine on their own"}}
 	}
@@ -120,11 +130,11 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	dropSet := map[string]bool{}
 	for id, n := range fromCat.Graph.Nodes {
 		m := toCat.Graph.Nodes[id]
-		rebuilt := m != nil && n.Kind == model.KindMatview && string(m.Def) != string(n.Def)
+		rebuilt := m != nil && n.Kind == model.KindMatview && matviewRebuilt(fromCat.Matviews[id], toCat.Matviews[id])
 		if m == nil || string(m.Iface) != string(n.Iface) || rebuilt {
 			changed = append(changed, id)
 		}
-		if rebuilt {
+		if rebuilt || (n.Kind == model.KindPolicy && (m == nil || string(m.Def) != string(n.Def))) {
 			dropSet[id] = true
 		}
 	}
@@ -139,7 +149,7 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	}
 	for _, id := range deps {
 		switch fromCat.Graph.Nodes[id].Kind {
-		case model.KindView, model.KindTrigger, model.KindMatview:
+		case model.KindView, model.KindTrigger, model.KindMatview, model.KindPolicy:
 			dropSet[id] = true
 		case model.KindIndex:
 			// Postgres would rebuild it inside the transaction; an online
@@ -157,7 +167,7 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 			enumDeps[d] = true
 			switch fromCat.Graph.Nodes[d].Kind {
 			case model.KindView, model.KindTrigger, model.KindMatview, model.KindIndex, model.KindFunction, model.KindProcedure,
-				model.KindFK, model.KindConstraint:
+				model.KindFK, model.KindConstraint, model.KindPolicy:
 				dropSet[d] = true
 			}
 		}
@@ -179,7 +189,9 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 			return nil, fail(fmt.Errorf("drop dependent %s: %w", id, err))
 		}
 		p.Steps[0].Statements = append(p.Steps[0].Statements, stmt)
-		p.Dropped = append(p.Dropped, id)
+		if fromCat.Policies[id] == nil || toCat.Policies[id] != nil {
+			p.Dropped = append(p.Dropped, id)
+		}
 	}
 	slices.Sort(p.Dropped)
 
@@ -247,8 +259,8 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 		if extUpdateRe.MatchString(ddl) {
 			continue // extension versions follow the server, not the schema
 		}
-		if typeRe.MatchString(ddl) {
-			continue
+		if typeRe.MatchString(ddl) || securityRe.MatchString(ddl) {
+			continue // planned by rizome
 		}
 		ddl = extVersionRe.ReplaceAllString(ddl, "$1")
 		if strings.HasPrefix(ddl, "CREATE MATERIALIZED VIEW") {
@@ -318,39 +330,30 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 	if err != nil {
 		return nil, fail(err)
 	}
-	// Function privileges (FN-6): pg-schema-diff does not plan them, and a
-	// recreated function starts from the default, so compare after the DDL.
-	var fix []string
-	for _, id := range sortedKeys(toCat.Functions) {
-		a, t := after.Functions[id], toCat.Functions[id]
-		if a == nil || a.ACL == t.ACL {
-			continue
-		}
-		on := " ON " + t.keyword() + " " + t.signature()
-		fix = append(fix, "REVOKE ALL"+on+" FROM PUBLIC")
-		for _, e := range a.grants() {
-			if who, _, _ := strings.Cut(e, "="); who != "PUBLIC" {
-				fix = append(fix, "REVOKE ALL"+on+" FROM "+who)
-			}
-		}
-		if t.ACL == "" {
-			fix = append(fix, "GRANT EXECUTE"+on+" TO PUBLIC")
-		} else {
-			fix = append(fix, t.grantSQL()[1:]...)
-		}
-	}
+	// Row level security, policies and privileges: rizome plans them itself,
+	// and a recreated object starts from the default, so compare after the DDL.
+	var found []Hazard
+	note := func(h Hazard) { found = append(found, h) }
+	fix := append(policyFixes(fromCat, after, toCat, note), privilegeFixes(fromCat, after, toCat, facts, note)...)
 	if len(fix) > 0 {
-		for _, q := range fix {
-			if _, err := from.DB.ExecContext(ctx, q); err != nil {
-				return nil, fail(fmt.Errorf("%s: %w", q, err))
-			}
-		}
 		if p.Steps[0].Online {
 			p.Steps = append([]Step{{}}, p.Steps...)
 		}
-		p.Steps[0].Statements = append(p.Steps[0].Statements, fix...)
-		p.Steps[0].Hazards = append(p.Steps[0].Hazards, "AUTHZ_UPDATE")
-		addHazard(Hazard{Type: "AUTHZ_UPDATE", Message: "function privileges change"})
+		for _, f := range fix {
+			p.Steps[0].Statements = append(p.Steps[0].Statements, f.sql)
+			if f.onlyRun {
+				continue // its role may only exist on the target
+			}
+			if _, err := from.DB.ExecContext(ctx, f.sql); err != nil {
+				return nil, fail(fmt.Errorf("%s: %w", f.sql, err))
+			}
+		}
+		for _, h := range found {
+			if !slices.Contains(p.Steps[0].Hazards, h.Type) {
+				p.Steps[0].Hazards = append(p.Steps[0].Hazards, h.Type)
+			}
+			addHazard(h)
+		}
 		slices.SortFunc(p.Hazards, func(a, b Hazard) int { return strings.Compare(a.Type+a.Message, b.Type+b.Message) })
 		p.Cost = cost(p)
 		if after, err = ReadCatalog(ctx, from.DB, declared); err != nil {
@@ -509,6 +512,8 @@ func (c *Catalog) dropSQL(id string) string {
 		return "DROP SEQUENCE " + qname(s.Schema, s.Name)
 	case c.Schemas[id] != nil:
 		return "DROP SCHEMA " + QuoteIdent(c.Schemas[id].Name)
+	case c.Policies[id] != nil:
+		return "DROP POLICY " + c.Policies[id].on()
 	case c.Indexes[id] != nil:
 		return "DROP INDEX " + strings.TrimPrefix(strings.TrimPrefix(id, "index:"), DefaultSchema+".")
 	}

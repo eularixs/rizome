@@ -62,6 +62,72 @@ func (p *parser) matview(c *cursor) *model.Node {
 	return n
 }
 
+func (p *parser) policy(c *cursor) *model.Node {
+	name, ok := c.name()
+	if !ok || !c.accept("on") {
+		p.expected(c.peek(), "policy name and ON")
+		return nil
+	}
+	s, t, ok := c.qualified()
+	if !ok {
+		p.expected(c.peek(), "table name")
+		return nil
+	}
+	n := &model.Node{ID: model.ID(model.KindPolicy, s, t, name), Kind: model.KindPolicy,
+		Schema: s, Name: t, Sub: name, Parent: model.ID(model.KindTable, s, t, "")}
+	for c.i < len(c.toks) && !c.peek().is("using") && !c.peek().is("with") {
+		if !c.next().is("to") {
+			continue
+		}
+		roles, ok := p.roles(c)
+		if !ok {
+			return nil
+		}
+		n.Roles = roles
+	}
+	return n
+}
+
+func (p *parser) roles(c *cursor) ([]string, bool) {
+	var out []string
+	for {
+		t := c.next()
+		switch {
+		case t.is("public"):
+		case t.is("current_user") || t.is("session_user") || t.is("current_role"):
+			p.fail(t, model.CodeUnsupportedStmt, "", strings.ToUpper(t.val)+" differs per database", "name the role")
+			return nil, false
+		case t.kind == tIdent || t.kind == tQuoted:
+			out = append(out, t.val)
+		default:
+			p.expected(t, "role name")
+			return nil, false
+		}
+		if !c.punct(",") {
+			return out, true
+		}
+	}
+}
+
+func (p *parser) rls(toks []token) *model.Grant {
+	c := &cursor{toks: toks, i: 2}
+	s, t, ok := c.qualified()
+	if !ok {
+		return nil
+	}
+	var what string
+	switch {
+	case c.accept("enable"):
+		what = rlsEnable
+	case c.accept("force"):
+		what = rlsForce
+	}
+	if what == "" || !c.accept("row", "level", "security") || c.i != len(c.toks) {
+		return nil
+	}
+	return &model.Grant{Targets: []string{model.ID(model.KindTable, s, t, "")}, RLS: what}
+}
+
 func (p *parser) routine(c *cursor, k model.Kind) *model.Node {
 	id, ok := p.funcSig(c)
 	if !ok {

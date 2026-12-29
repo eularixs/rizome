@@ -145,10 +145,35 @@ func recreated(base, cur *Tree, id string) string {
 	return verb + " (uses " + strings.Join(why, ", ") + ")"
 }
 
+var securityKeys = []string{"acl", "column_acl", "sequence_acl", "rls"}
+
+// OnlySecurity reports whether two definitions differ in nothing but
+// privileges and row level security.
+func OnlySecurity(a, b *TreeNode) bool {
+	if a == nil || b == nil || a.Kind == model.KindFunction || a.Kind == model.KindProcedure {
+		return false
+	}
+	strip := func(n *TreeNode) string {
+		var m map[string]any
+		_ = json.Unmarshal(n.Def, &m)
+		for _, k := range securityKeys {
+			delete(m, k)
+		}
+		return fmt.Sprint(m)
+	}
+	return string(a.Def) != string(b.Def) && strip(a) == strip(b)
+}
+
 func describe(k model.Kind, a, b *TreeNode) string {
 	var x, y map[string]any
 	_ = json.Unmarshal(a.Def, &x)
 	_ = json.Unmarshal(b.Def, &y)
+	if OnlySecurity(a, b) {
+		if x["rls"] != y["rls"] {
+			return "row level security changed"
+		}
+		return "privileges changed"
+	}
 	var parts []string
 	if k == model.KindColumn {
 		if x["type"] != y["type"] {

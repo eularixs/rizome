@@ -20,7 +20,7 @@ const (
 var kindOrder = map[model.Kind]int{
 	model.KindSchema: -4, model.KindExtension: -3, model.KindEnum: -2, model.KindDomain: -1, model.KindSequence: 0,
 	model.KindFunction: 1, model.KindProcedure: 4, model.KindTable: 2,
-	model.KindView: 3, model.KindMatview: 3, model.KindIndex: 4, model.KindTrigger: 5,
+	model.KindView: 3, model.KindMatview: 3, model.KindIndex: 4, model.KindTrigger: 5, model.KindPolicy: 6,
 }
 
 // Build runs every statement of s on an empty database. State files carry
@@ -34,6 +34,25 @@ func Build(ctx context.Context, db *sql.DB, s *model.Schema) model.Errors {
 	defer conn.Close()
 	if _, err := conn.ExecContext(ctx, "SET check_function_bodies = off"); err != nil {
 		return model.Errors{{Code: CodeScratch, Msg: err.Error()}}
+	}
+	// Grantees and policy roles are created on the scratch server (roles are
+	// cluster-wide); never on a target.
+	roles := map[string]bool{}
+	for _, g := range s.Grants {
+		for _, r := range g.Grant.Roles {
+			roles[r] = true
+		}
+	}
+	for _, n := range s.Nodes {
+		for _, r := range n.Roles {
+			roles[r] = true
+		}
+	}
+	for _, r := range sortedSet(roles) {
+		q := `DO $r$ BEGIN CREATE ROLE ` + QuoteIdent(r) + ` NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $r$`
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return model.Errors{{Code: CodeScratch, Msg: "create role " + r + " on scratch: " + err.Error()}}
+		}
 	}
 	pending := slices.Clone(s.Statements)
 	slices.SortStableFunc(pending, func(a, b *model.Statement) int {
@@ -59,23 +78,10 @@ func Build(ctx context.Context, db *sql.DB, s *model.Schema) model.Errors {
 	for _, st := range pending {
 		errs = append(errs, statementError(st, failures[st]))
 	}
-	if len(errs) > 0 || len(s.Grants) == 0 {
+	if len(errs) > 0 {
 		return errs
 	}
-	// Privileges last: every object exists now. Grantees are created on the
-	// scratch server (roles are cluster-wide); never on a target.
-	roles := map[string]bool{}
-	for _, g := range s.Grants {
-		for _, r := range g.Grant.Roles {
-			roles[r] = true
-		}
-	}
-	for _, r := range sortedSet(roles) {
-		q := `DO $r$ BEGIN CREATE ROLE ` + QuoteIdent(r) + ` NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $r$`
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return model.Errors{{Code: CodeScratch, Msg: "create role " + r + " on scratch: " + err.Error()}}
-		}
-	}
+	// Privileges and row level security last: every object exists now.
 	for _, g := range s.Grants {
 		if _, err := conn.ExecContext(ctx, g.SQL); err != nil {
 			e := statementError(g, err)

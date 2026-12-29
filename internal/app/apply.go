@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -236,15 +237,36 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	}
 	r.Current = ts
 	declared := func(id string) bool { _, ok := stored[id]; return ok || d.Loaded.Schema.Nodes[id] != nil }
-	live, err := postgres.ReadCatalog(ctx, t.DB, declared)
+	renames := d.Loaded.Schema.Renames()
+	facts := postgres.TargetFacts{Declared: postgres.ManagedBy(d.Loaded.Schema)}
+	recorded := recordedManaged(stored)
+	managed := renamedManaged(facts.Declared, renames)
+	maps.Copy(managed, recorded)
+	live, err := postgres.ReadTarget(ctx, t.DB, declared, managed)
 	if err != nil {
 		return nil, Fail(CodeTargetDown, err.Error(), "")
+	}
+	seen := live
+	if !maps.Equal(managed, recorded) {
+		if seen, err = postgres.ReadTarget(ctx, t.DB, declared, recorded); err != nil {
+			return nil, Fail(CodeTargetDown, err.Error(), "")
+		}
 	}
 	var ignore []string
 	if p.Cfg.Drift != nil {
 		ignore = p.Cfg.Drift.Ignore
 	}
-	r.Drift = state.Drift(stored, postgres.LiveHashes(live), postgres.Parents(live), ignore)
+	r.Drift = state.Drift(stored, postgres.LiveHashes(seen), postgres.Parents(seen), ignore)
+	r.Drift = append(r.Drift, foreignPolicies(live, stored, d, r.Drift, ignore)...)
+	if facts.Defaults, err = postgres.DefaultGrantees(ctx, t.DB); err != nil {
+		return nil, Fail(CodeTargetDown, err.Error(), "")
+	}
+	facts.Unmanaged = maps.Clone(live.Unmanaged)
+	for id, old := range renames {
+		if u := live.Unmanaged[old]; u != nil {
+			facts.Unmanaged[id] = u
+		}
+	}
 	if !o.Force {
 		for _, dr := range r.Drift {
 			msg := fmt.Sprintf("live definition %s differs from what rizome applied (%s)", dr.Live, dr.Stored)
@@ -323,11 +345,22 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 			}
 		}
 	}
+	for _, id := range slices.Sorted(mapKeys(d.Hashes)) {
+		n := d.Loaded.Schema.Nodes[id]
+		if n == nil {
+			continue
+		}
+		for _, role := range n.Roles {
+			if _, seen := roles[role]; !seen {
+				roles[role] = n.Pos
+			}
+		}
+	}
 	for _, role := range slices.Sorted(mapKeys(roles)) {
 		ok, err := t.Requirement(ctx, "SELECT 1 FROM pg_roles WHERE rolname = '"+strings.ReplaceAll(role, "'", "''")+"'")
 		if err != nil || !ok {
 			r.Errors = append(r.Errors, &model.Error{Code: CodeRequirement, Pos: roles[role],
-				Msg: "role " + role + " does not exist on the target (it is granted privileges)",
+				Msg: "role " + role + " does not exist on the target (it is granted privileges or named by a policy)",
 				Fix: "create the role on the server (CREATE ROLE " + role + "); rizome does not manage roles"})
 		}
 	}
@@ -340,7 +373,6 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	for _, dr := range r.Drift {
 		added[dr.Node] = dr.Stored == "-"
 	}
-	renames := d.Loaded.Schema.Renames()
 	before := previousIDs(d, renames, live)
 	keepID := func(id string) bool { _, ok := stored[id]; return ok || d.Hashes[id] != "" || added[id] || before[id] }
 	keepLive := func(id string) bool {
@@ -367,7 +399,7 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		return nil, errs
 	}
 	defer want2.Drop()
-	plan, errs := postgres.MakePlan(ctx, clone, want2, declared, Online(d.Loaded.Schema), renames)
+	plan, errs := postgres.MakePlan(ctx, clone, want2, declared, Online(d.Loaded.Schema), renames, facts)
 	if len(errs) > 0 {
 		return nil, errs
 	}
@@ -398,6 +430,31 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		}
 	}
 	return r, nil
+}
+
+func renamedManaged(m postgres.Managed, renames map[string]string) postgres.Managed {
+	out := maps.Clone(m)
+	for k := range m {
+		aspect, id, _ := strings.Cut(k, " ")
+		if old := renames[id]; old != "" {
+			out[aspect+" "+old] = true
+		}
+	}
+	return out
+}
+
+func foreignPolicies(live *postgres.Catalog, stored map[string]state.NodeState, d *Desired, drift []state.DriftItem, ignore []string) []state.DriftItem {
+	var out []state.DriftItem
+	hashes := postgres.LiveHashes(live)
+	for _, id := range slices.Sorted(mapKeys(live.Policies)) {
+		_, recorded := stored[id]
+		if recorded || d.Hashes[id] != "" || state.Ignored(id, ignore) ||
+			slices.ContainsFunc(drift, func(i state.DriftItem) bool { return i.Node == id }) {
+			continue
+		}
+		out = append(out, state.DriftItem{Node: id, Stored: "-", Live: hashes[id]})
+	}
+	return out
 }
 
 func previousIDs(d *Desired, renames map[string]string, live *postgres.Catalog) map[string]bool {
@@ -557,7 +614,7 @@ func lockTarget(ctx context.Context, t *postgres.Target) (*postgres.Session, mod
 
 func (p *Project) execute(ctx context.Context, t *postgres.Target, sess *postgres.Session, d *Desired, pr *PlanResult, command string) error {
 	rec := postgres.Record{Hashes: d.Hashes, Version: d.Version, Snapshot: d.Snapshot, Actor: p.author(), Command: command,
-		From: pr.Current.Snapshot, PlanSQL: pr.SQL, Changeset: map[string]string{}}
+		From: pr.Current.Snapshot, PlanSQL: pr.SQL, Changeset: map[string]string{}, Managed: postgres.ManagedBy(d.Loaded.Schema)}
 	stored, _, _ := t.Read(ctx)
 	for id := range stored {
 		if d.Hashes[id] == "" {

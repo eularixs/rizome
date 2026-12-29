@@ -14,6 +14,7 @@ type NodeState struct {
 	Version   string    `json:"version,omitempty"`
 	Changeset string    `json:"changeset,omitempty"`
 	AppliedAt time.Time `json:"applied_at"`
+	Managed   string    `json:"managed,omitempty"` // privileges and row level security rizome manages here
 }
 
 // TargetState is rizome_migration.target.

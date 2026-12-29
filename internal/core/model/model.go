@@ -30,11 +30,12 @@ const (
 	KindSequence   Kind = "sequence"
 	KindMatview    Kind = "matview"
 	KindProcedure  Kind = "procedure"
+	KindPolicy     Kind = "policy"
 )
 
 // Kinds lists every supported kind.
 var Kinds = []Kind{KindSchema, KindExtension, KindTable, KindColumn, KindConstraint, KindFK, KindIndex, KindView, KindFunction, KindTrigger,
-	KindEnum, KindDomain, KindSequence, KindMatview, KindProcedure}
+	KindEnum, KindDomain, KindSequence, KindMatview, KindProcedure, KindPolicy}
 
 // Requirement is a server requirement checked at plan time (@rizome:requires).
 type Requirement struct {
@@ -72,6 +73,7 @@ type Node struct {
 	Requires    []Requirement
 	Gates       []Requirement
 	RenamedFrom string
+	Roles       []string
 
 	// Stmt is the statement that creates this node. Columns and constraints
 	// share their table's statement.
@@ -83,15 +85,17 @@ type Statement struct {
 	Pos   Pos
 	SQL   string // exact source text, without trailing semicolon
 	Nodes []*Node
-	Grant *Grant // set for GRANT/REVOKE statements, which create no node
+	Grant *Grant // set for GRANT, REVOKE and row level security statements, which create no node
 }
 
-// Grant is a GRANT or REVOKE that sets privileges on existing nodes. It
-// is part of the end state (a function's privileges are in its hash, FN-6).
+// Grant is a GRANT or REVOKE that sets privileges on existing nodes, or an
+// ALTER TABLE that switches row level security. It is part of the end state:
+// it is in the hash of the node it changes (FN-6).
 type Grant struct {
 	Targets []string // node IDs
 	Roles   []string // grantees other than PUBLIC
 	Revoke  bool
+	RLS     string
 }
 
 // ID builds a node ID: kind:schema.object(.sub).
