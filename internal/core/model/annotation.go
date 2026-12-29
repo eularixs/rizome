@@ -31,10 +31,11 @@ const (
 var (
 	annotRe   = regexp.MustCompile(`^@(engine|rizome):([a-z-]+)\s*(.*)$`)
 	featureRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	expandRe  = regexp.MustCompile(`(?is)^from\s+(.+?)(?:\s+using\s+(.+))?$`)
 )
 
 // P0 annotations, and the ones the PRD defines for later releases.
-var knownAnnotations = map[string]bool{"feature": true, "uses": true, "online": true, "requires": true, "assert": true, "renamed-from": true}
+var knownAnnotations = map[string]bool{"feature": true, "uses": true, "online": true, "requires": true, "assert": true, "renamed-from": true, "expand": true}
 
 // ParseAnnotations turns a run of comments into annotations. Plain comments
 // are ignored. A comment starting with "|" right after an annotation
@@ -61,7 +62,7 @@ func ParseAnnotations(comments []Comment) ([]Annotation, Errors) {
 		name, value := m[2], strings.TrimSpace(m[3])
 		if !knownAnnotations[name] {
 			errs = append(errs, &Error{Code: CodeUnknownAnnotation, Pos: c.Pos,
-				Msg: "unknown annotation @" + m[1] + ":" + name, Fix: "use one of feature, uses, online, requires, assert, renamed-from"})
+				Msg: "unknown annotation @" + m[1] + ":" + name, Fix: "use one of feature, uses, online, requires, assert, renamed-from, expand"})
 			last = -1
 			continue
 		}
@@ -78,7 +79,7 @@ func Apply(n *Node, anns []Annotation, t Target) Errors {
 		errs = append(errs, &Error{Code: code, Node: n.ID, Pos: a.Pos, Msg: msg, Fix: fix})
 	}
 	for _, a := range anns {
-		if t == TargetElement && a.Name != "feature" && a.Name != "renamed-from" {
+		if t == TargetElement && a.Name != "feature" && a.Name != "renamed-from" && a.Name != "expand" {
 			bad(a, CodeMisplacedAnnotation, "@rizome:"+a.Name+" cannot be set on a column or constraint",
 				"move it above the CREATE statement")
 			continue
@@ -129,6 +130,19 @@ func Apply(n *Node, anns []Annotation, t Target) Errors {
 				continue
 			}
 			n.Gates = append(n.Gates, r)
+		case "expand":
+			m := expandRe.FindStringSubmatch(a.Value)
+			switch {
+			case n.Kind != KindColumn:
+				bad(a, CodeMisplacedAnnotation, "@rizome:expand applies to columns only", "move it above the column")
+			case n.Expand != nil:
+				bad(a, CodeBadAnnotation, "node already has @rizome:expand", "keep one @rizome:expand per column")
+			case m == nil:
+				bad(a, CodeBadAnnotation, "expand "+quote(a.Value)+" does not say what it expands from",
+					"write -- @rizome:expand from <type> [using <expression>]")
+			default:
+				n.Expand = &Expand{From: m[1], Using: m[2]}
+			}
 		case "renamed-from":
 			kind, ok := ParseID(a.Value)
 			schema, rest, _ := strings.Cut(strings.TrimPrefix(a.Value, string(kind)+":"), ".")

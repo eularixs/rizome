@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/eularixs/rizome/internal/app"
 	"github.com/spf13/cobra"
@@ -26,9 +27,15 @@ func (f *planFlags) bind(c *cobra.Command, apply bool) {
 	c.Flags().StringVar(&f.o.PubKey, "pubkey", os.Getenv("RIZOME_SIGNING_PUBKEY"), "public key that signed the bundle")
 	c.Flags().BoolVar(&f.insecure, "insecure-skip-signature", false, "do not verify the bundle signature")
 	c.Flags().StringVar(&f.hazards, "allow-hazards", "", "approve hazards: comma-separated types, or all")
+	c.Flags().BoolVar(&f.o.SkipBackfill, "skip-backfill", false, "expand: do not copy old rows into the new column")
 	if apply {
 		c.Flags().StringVar(&f.o.Reviewed, "plan", "", "reviewed plan JSON (from rizome plan --out); apply refuses if the live plan differs")
 		c.Flags().BoolVar(&f.o.Approve, "approve", false, "approve an apply to a target with require_approval")
+		c.Flags().IntVar(&f.o.BatchSize, "batch-size", 5000, "expand: rows per backfill transaction")
+		c.Flags().DurationVar(&f.o.BatchDelay, "batch-delay", 100*time.Millisecond, "expand: pause between backfill batches")
+		c.Flags().StringVar(&f.o.Phase, "phase", "", "expand (default: expand and swap) or contract (drop the old column of swapped changes)")
+		c.Flags().BoolVar(&f.o.Abort, "abort", false, "remove a change that has not swapped yet")
+		c.Flags().BoolVar(&f.o.ForceContract, "force", false, "contract even if rows have an old value and no new one (needs --allow-hazards DELETES_DATA)")
 	} else {
 		c.Flags().StringVar(&f.out, "out", "", "also write the plan JSON here (for apply --plan)")
 	}
@@ -108,7 +115,7 @@ func printPlan(w io.Writer, r *app.PlanResult) {
 		for _, h := range r.Plan.Hazards {
 			fprintf(w, "  ! %s: %s\n", h.Type, h.Message)
 		}
-		if r.Plan.Empty() {
+		if r.Plan.Empty() && len(r.Expand) == 0 {
 			fprintf(w, "\nnothing to do\n")
 		} else {
 			fprintf(w, "\n%s", r.SQL)
@@ -200,6 +207,15 @@ func runApply(cmd *cobra.Command, g *globals, f *planFlags, name string) error {
 		return fail(o, errs)
 	}
 	return o.done(r, r.Errors, false, func(w io.Writer) {
+		if r.Desired == nil {
+			for _, e := range r.Expand {
+				fprintf(w, "%s %s: %s\n", e.Phase, e.Column, e.From+" -> "+e.To)
+			}
+			if len(r.Expand) == 0 {
+				fprintf(w, "nothing to do\n")
+			}
+			return
+		}
 		printPlan(w, &r.PlanResult)
 		if r.Applied {
 			fprintf(w, "\napplied; %s now records snapshot %s\n", f.o.DB, r.Desired.Snapshot)

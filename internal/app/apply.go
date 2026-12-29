@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/eularixs/rizome/adapters/postgres"
 	"github.com/eularixs/rizome/internal/config"
@@ -166,11 +167,18 @@ func (p *Project) TargetURL(db string) (string, *config.Target, model.Errors) {
 // PlanOptions configure plan and apply.
 type PlanOptions struct {
 	DesiredOptions
-	DB           string
-	AllowHazards []string // hazard types approved, or "all"
-	Reviewed     string   // a plan JSON written by rizome plan --out
-	Force        bool     // rizome force: ignore drift and bases, allow every hazard
-	Approve      bool     // targets with require_approval
+	DB            string
+	AllowHazards  []string // hazard types approved, or "all"
+	Reviewed      string   // a plan JSON written by rizome plan --out
+	Force         bool     // rizome force: ignore drift and bases, allow every hazard
+	Approve       bool     // targets with require_approval
+	SkipBackfill  bool
+	BatchSize     int
+	BatchDelay    time.Duration
+	Phase         string
+	Abort         bool
+	ForceContract bool
+	Hook          func(string) `json:"-"`
 }
 
 // PlanResult is rizome plan (and the first half of apply).
@@ -192,6 +200,12 @@ type PlanResult struct {
 	Warnings            model.Errors        `json:"warnings,omitempty"`
 	Overrides           []OverrideUse       `json:"overrides,omitempty"`
 	Operations          []OperationUse      `json:"operations,omitempty"`
+	Expand              []ExpandInfo        `json:"expand,omitempty"`
+
+	jobs    []*expandJob
+	open    []postgres.ExpandRow
+	options PlanOptions
+	suggest model.Errors
 
 	override     *postgres.OverrideRun
 	overrideFrom *changeset.Changeset
@@ -228,11 +242,15 @@ func (p *Project) Plan(ctx context.Context, o PlanOptions) (*PlanResult, model.E
 		return nil, Fail(CodeTargetDown, err.Error(), "check the target URL and that the database is up")
 	}
 	defer t.Close()
-	return p.planOn(ctx, t, o, d)
+	r, errs := p.planOn(ctx, t, o, d)
+	if r != nil {
+		r.Warnings = append(r.Warnings, r.suggest...)
+	}
+	return r, errs
 }
 
 func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions, d *Desired) (*PlanResult, model.Errors) {
-	r := &PlanResult{Target: o.DB, Desired: d}
+	r := &PlanResult{Target: o.DB, Desired: d, options: o}
 	if o.DB == devTarget {
 		r.Database = p.devDatabase
 	}
@@ -246,6 +264,14 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 		return nil, Fail(CodeTargetDown, "read "+postgres.StateSchema+": "+err.Error(), "")
 	}
 	r.Current = ts
+	if r.open, err = t.Expands(ctx); err != nil {
+		return nil, Fail(CodeTargetDown, "read "+postgres.StateSchema+": "+err.Error(), "")
+	}
+	if o.Force && len(r.open) > 0 {
+		s := r.open[0].Spec
+		r.Errors = append(r.Errors, expandError(postgres.CodeExpandInProgress, s.Column, "force cannot run while an expand/contract change is open",
+			"rizome apply --phase contract, or rizome apply --abort"))
+	}
 	declared := func(id string) bool { _, ok := stored[id]; return ok || d.Loaded.Schema.Nodes[id] != nil }
 	renames := d.Loaded.Schema.Renames()
 	facts := postgres.TargetFacts{Declared: postgres.ManagedBy(d.Loaded.Schema)}
@@ -419,7 +445,7 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	if operation != nil {
 		errs = p.planOperation(ctx, r, operation, run, major, over)
 	} else {
-		errs = p.planGenerated(ctx, r, o, major, stored, live, renames, facts, declared, run, over)
+		errs = p.planGenerated(ctx, r, o, t, major, stored, live, renames, facts, declared, run, over)
 	}
 	if len(errs) > 0 {
 		return nil, errs
@@ -474,7 +500,7 @@ func (p *Project) planOperation(ctx context.Context, r *PlanResult, c *changeset
 	return p.useHandSQL(ctx, r, plan, statements, want, over)
 }
 
-func (p *Project) planGenerated(ctx context.Context, r *PlanResult, o PlanOptions, major int, stored map[string]state.NodeState,
+func (p *Project) planGenerated(ctx context.Context, r *PlanResult, o PlanOptions, t *postgres.Target, major int, stored map[string]state.NodeState,
 	live *postgres.Catalog, renames map[string]string, facts postgres.TargetFacts, declared postgres.Declared, run customRun,
 	over postgres.OverrideRun) model.Errors {
 	d := r.Desired
@@ -515,12 +541,21 @@ func (p *Project) planGenerated(ctx context.Context, r *PlanResult, o PlanOption
 		return errs
 	}
 	defer want2.Drop()
+	refused, errs := p.planExpand(ctx, r, o, t, major, live, clone, want2, declared, renames)
+	if len(errs) > 0 || refused {
+		return errs
+	}
 	plan, errs := postgres.MakePlan(ctx, clone, want2, declared, Online(d.Loaded.Schema), renames, facts)
 	if len(errs) > 0 {
 		return errs
 	}
 	chosen, uses := chooseOverride(d.Loaded.Changesets, r.Changes, o.Force)
 	r.Overrides = uses
+	if len(r.jobs) > 0 && (chosen != nil || len(run.removes)+len(run.applies) > 0) {
+		r.refuseExpand(expandError(postgres.CodeExpandRefused, r.jobs[0].spec.Column,
+			"an override or a custom node changes in the same apply", "apply the other changes first"))
+		return nil
+	}
 	if chosen != nil {
 		r.Plan = plan
 		return p.useOverride(ctx, r, chosen, run, want2, over)
@@ -528,6 +563,8 @@ func (p *Project) planGenerated(ctx context.Context, r *PlanResult, o PlanOption
 	r.Plan = withCustoms(plan, run)
 	r.Plan.DropInvalid(r.invalid)
 	r.SQL = r.Plan.SQL()
+	r.addExpand()
+	r.suggest = p.suggestExpand(ctx, r, t, live, want2, declared)
 	return nil
 }
 
@@ -666,6 +703,17 @@ func (p *Project) Apply(ctx context.Context, o PlanOptions, command string) (*Ap
 	if tcfg != nil && tcfg.RequireApproval && !o.Approve {
 		return nil, Fail(CodeApproval, "target "+o.DB+" requires approval", "review rizome plan --db "+o.DB+", then rerun with --approve")
 	}
+	contract := o.Phase == "contract"
+	switch {
+	case o.Phase != "" && o.Phase != "expand" && !contract:
+		return nil, Fail(CodeBadInput, "unknown phase "+o.Phase, "use --phase expand or --phase contract")
+	case o.Abort && o.Phase != "":
+		return nil, Fail(CodeBadInput, "--abort and --phase cannot be used together", "drop one of them")
+	case o.ForceContract && !contract:
+		return nil, Fail(CodeBadInput, "--force is only for --phase contract", "drop --force")
+	case o.Abort || contract:
+		return p.closeExpand(ctx, url, o, command)
+	}
 	if o.Profile == "" && tcfg != nil {
 		o.Profile = tcfg.Profile
 	}
@@ -743,6 +791,9 @@ func (p *Project) execute(ctx context.Context, t *postgres.Target, sess *postgre
 			return ownErrors(pr.overrideFrom, mismatch)
 		}
 		return err
+	}
+	if len(pr.jobs) > 0 {
+		return pr.runExpand(ctx, sess, rec, declared)
 	}
 	return sess.Execute(ctx, pr.Plan, rec, postgres.ExecuteOptions{Declared: declared})
 }

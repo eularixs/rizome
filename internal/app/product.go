@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/eularixs/rizome/adapters/postgres"
 	"github.com/eularixs/rizome/internal/core/hclfile"
@@ -120,7 +121,7 @@ func ProductInstall(ctx context.Context, o ProductOptions) (*ProductResult, mode
 	for _, t := range targets {
 		t.status = &ProductStatus{Name: t.Name, Version: t.Version, Status: StatusUntouched}
 		res.Databases = append(res.Databases, t.status)
-		pr, e := t.project.planOn(ctx, t.target, PlanOptions{DB: t.Name, AllowHazards: o.AllowHazards}, t.desired)
+		pr, e := t.project.planOn(ctx, t.target, PlanOptions{DB: t.Name, AllowHazards: o.AllowHazards, BatchDelay: 100 * time.Millisecond}, t.desired)
 		if len(e) > 0 {
 			errs = append(errs, prefix(e, t.Name+": ")...)
 			continue

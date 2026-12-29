@@ -120,6 +120,13 @@ func annotationLines(n *model.Node, indent string, element bool) string {
 	if n.RenamedFrom != "" {
 		b.WriteString(indent + "-- @rizome:renamed-from " + n.RenamedFrom + "\n")
 	}
+	if x := n.Expand; x != nil {
+		using := ""
+		if x.Using != "" {
+			using = " using " + x.Using
+		}
+		b.WriteString(indent + "-- @rizome:expand from " + x.From + using + "\n")
+	}
 	if element {
 		return b.String()
 	}

@@ -207,6 +207,7 @@ type Record struct {
 	Custom    map[string]CustomRecord // every custom node now applied
 	Timeout   string                  // statement timeout of check and verify queries
 	Operation *OperationRecord        // the operation this apply ran
+	Hold      map[string]bool
 }
 
 // OperationRecord is one operation run, recorded after its verify query passed.
@@ -345,6 +346,9 @@ func writeState(ctx context.Context, tx *sql.Tx, cat *Catalog, rec Record, skip 
 		}
 	}
 	for _, id := range sortedKeys(rec.Hashes) {
+		if rec.Hold[id] {
+			continue
+		}
 		if skip[id] {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+StateSchema+`.node_state WHERE node_id = $1`, id); err != nil {
 				return err

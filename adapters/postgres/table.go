@@ -86,7 +86,7 @@ func (p *parser) table(c *cursor, st *model.Statement, all []token, anns []model
 			n.Pos = p.pos(code[0])
 			anns := elAnns
 			if i > 0 {
-				anns = slices.DeleteFunc(slices.Clone(elAnns), func(a model.Annotation) bool { return a.Name == "renamed-from" })
+				anns = slices.DeleteFunc(slices.Clone(elAnns), func(a model.Annotation) bool { return a.Name == "renamed-from" || a.Name == "expand" })
 			}
 			p.errs = append(p.errs, model.Apply(n, anns, model.TargetElement)...)
 			st.Nodes = append(st.Nodes, n)

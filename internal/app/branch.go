@@ -240,6 +240,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, mode
 			Fix: "git rebase " + b.Ref + ", resolve " + b.pos(k.Node).String() + ", then rizome change --update"})
 	}
 	r.Errors = append(r.Errors, b.Coverage()...)
+	r.Errors = append(r.Errors, p.checkExpand(ctx, b.Cur)...)
 	r.Warnings = append(r.Warnings, nativeWarnings(b, b.Changes)...)
 	var operation *changeset.Changeset
 	for _, c := range b.Own {

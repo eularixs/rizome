@@ -70,6 +70,7 @@ type StatusResult struct {
 	Drift     []state.DriftItem `json:"drift"`
 	Pending   []graph.Change    `json:"pending"` // working tree (target's profile) vs recorded
 	Changeset *ChangesetStatus  `json:"changeset,omitempty"`
+	Expand    []ExpandInfo      `json:"expand,omitempty"`
 }
 
 // ChangesetStatus says where a changeset is applied (CS-6).
@@ -119,6 +120,13 @@ func (p *Project) Status(ctx context.Context, db, slug string) (*StatusResult, m
 	hashes := postgres.LiveHashes(live)
 	maps.Copy(hashes, custom)
 	r := &StatusResult{Target: db, Current: ts, Nodes: len(stored), Drift: state.Drift(stored, hashes, postgres.Parents(live), ignore)}
+	open, err := t.Expands(ctx)
+	if err != nil {
+		return nil, Fail(CodeTargetDown, err.Error(), "")
+	}
+	for _, row := range open {
+		r.Expand = append(r.Expand, (&expandJob{spec: row.Spec, phase: row.Phase, done: row.RowsDone}).info())
+	}
 	for _, id := range d.Loaded.Tree.Order {
 		h, ok := d.Hashes[id]
 		if !ok || stored[id].Hash == h {

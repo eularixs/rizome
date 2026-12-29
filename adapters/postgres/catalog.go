@@ -39,7 +39,8 @@ type Catalog struct {
 
 	Publications map[string]*Publication
 
-	oids map[objKey]string // catalog object -> node ID
+	oids   map[objKey]string // catalog object -> node ID
+	hidden map[string]bool
 }
 
 // Table is a table with its column and constraint nodes.
@@ -182,6 +183,23 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 		return rows.Err()
 	}
 
+	c.hidden = map[string]bool{}
+	var expands bool
+	if err := conn.QueryRowContext(ctx, `SELECT to_regclass('`+StateSchema+`.expand') IS NOT NULL`).Scan(&expands); err != nil {
+		return nil, err
+	}
+	if expands {
+		err = q(`SELECT jsonb_array_elements_text(spec -> 'hidden') FROM `+StateSchema+`.expand`, func(r *sql.Rows) error {
+			var id string
+			err := r.Scan(&id)
+			c.hidden[id] = true
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// Schemas (public always exists and is not a node).
 	err = q(`SELECT n.oid::bigint, n.nspname FROM pg_namespace n
 		WHERE n.nspname <> 'public' AND `+userSchemas+` AND `+notExtMember("pg_namespace", "n.oid")+` ORDER BY 2`, func(r *sql.Rows) error {
@@ -298,6 +316,9 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 			}
 			col.Table = t.ID
 			col.ID = model.ID(model.KindColumn, t.Schema, t.Name, col.Name)
+			if c.hidden[col.ID] {
+				return nil
+			}
 			t.Columns = append(t.Columns, col)
 			if colByNum[rel] == nil {
 				colByNum[rel] = map[int]*Column{}
@@ -341,6 +362,9 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 			kind = model.KindFK
 		}
 		k.ID = model.ID(kind, t.Schema, t.Name, k.Name)
+		if c.hidden[k.ID] {
+			return nil
+		}
 		node := k.ID
 		col := colByNum[rel][k.col1]
 		fold := k.Type != "f" && k.cols == 1 && col != nil
@@ -389,6 +413,9 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 			ix.Def = strings.Replace(ix.Def, " ON ONLY ", " ON ", 1)
 		}
 		ix.ID = model.ID(model.KindIndex, schema, name, "")
+		if c.hidden[ix.ID] {
+			return nil
+		}
 		ix.Table = relOID[rel]
 		c.Indexes[ix.ID] = ix
 		c.oids[objKey{"pg_class", oid, 0}] = ix.ID
@@ -462,6 +489,9 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 			return nil
 		}
 		tg.ID = model.ID(model.KindTrigger, t.Schema, t.Name, name)
+		if c.hidden[tg.ID] {
+			return nil
+		}
 		tg.Table = t.ID
 		c.Triggers[tg.ID] = tg
 		c.oids[objKey{"pg_trigger", oid, 0}] = tg.ID

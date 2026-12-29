@@ -130,7 +130,11 @@ func (c *Catalog) readPrivileges(q func(string, func(*sql.Rows) error) error, co
 		if err := r.Scan(&rel, &name, &acl); err != nil {
 			return err
 		}
-		if p := c.Privs[c.oids[objKey{"pg_class", rel, 0}]]; p != nil && acl != "" {
+		owner := c.oids[objKey{"pg_class", rel, 0}]
+		if t := c.Tables[owner]; t != nil && c.hidden[model.ID(model.KindColumn, t.Schema, t.Name, name)] {
+			return nil
+		}
+		if p := c.Privs[owner]; p != nil && acl != "" {
 			if p.Columns == nil {
 				p.Columns = map[string]string{}
 			}

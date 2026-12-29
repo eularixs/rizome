@@ -76,6 +76,7 @@ type Node struct {
 	Requires    []Requirement
 	Gates       []Requirement
 	RenamedFrom string
+	Expand      *Expand
 	Custom      *Custom
 	Roles       []string
 	Partitioned bool
@@ -84,6 +85,10 @@ type Node struct {
 	// Stmt is the statement that creates this node. Columns and constraints
 	// share their table's statement.
 	Stmt *Statement
+}
+
+type Expand struct {
+	From, Using string
 }
 
 // Custom is the SQL of a custom node (tier 2). The node has no Statement.
