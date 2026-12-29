@@ -89,6 +89,13 @@ func printPlan(w io.Writer, r *app.PlanResult) {
 		}
 		table(w, rows)
 	}
+	for _, u := range r.Overrides {
+		if u.Used {
+			fprintf(w, "override  %s: used instead of the generated plan\n", u.Changeset)
+		} else {
+			fprintf(w, "override  %s: not used (%s); the generated plan is used\n", u.Changeset, u.Reason)
+		}
+	}
 	if r.Plan != nil {
 		fprintf(w, "\ncost: %s\n", r.Plan.Cost)
 		for _, h := range r.Plan.Hazards {

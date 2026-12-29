@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -189,6 +190,10 @@ type PlanResult struct {
 	DiffersFromReviewed *bool               `json:"differs_from_reviewed,omitempty"`
 	Errors              model.Errors        `json:"errors,omitempty"`
 	Warnings            model.Errors        `json:"warnings,omitempty"`
+	Overrides           []OverrideUse       `json:"overrides,omitempty"`
+
+	override     *postgres.OverrideRun
+	overrideFrom *changeset.Changeset
 }
 
 // RequirementResult is one @rizome:requires check (BD-3).
@@ -408,6 +413,15 @@ func (p *Project) planOn(ctx context.Context, t *postgres.Target, o PlanOptions,
 	if !o.Force {
 		r.Errors = append(r.Errors, hazardErrors(plan, o.AllowHazards)...)
 	}
+	chosen, uses := chooseOverride(d.Loaded.Changesets, r.Changes, o.Force)
+	r.Overrides = uses
+	if chosen != nil {
+		run := postgres.OverrideRun{Declared: declared, Managed: managed,
+			Recorded: func(id string) bool { _, ok := stored[id]; return ok }}
+		if errs := p.useOverride(ctx, r, chosen, want2, run); len(errs) > 0 {
+			return nil, errs
+		}
+	}
 	if o.Reviewed != "" {
 		b, err := os.ReadFile(o.Reviewed)
 		if err != nil {
@@ -595,6 +609,11 @@ func (p *Project) Apply(ctx context.Context, o PlanOptions, command string) (*Ap
 		return res, nil
 	}
 	if err := p.execute(ctx, t, sess, d, pr, command); err != nil {
+		var mismatch model.Errors
+		if errors.As(err, &mismatch) {
+			res.Errors = append(res.Errors, mismatch...)
+			return res, nil
+		}
 		res.Errors = append(res.Errors, &model.Error{Code: CodeApplyFailed, Msg: err.Error(), Fix: "fix the cause, then rizome apply again"})
 		return res, nil
 	}
@@ -629,5 +648,13 @@ func (p *Project) execute(ctx context.Context, t *postgres.Target, sess *postgre
 		}
 	}
 	declared := func(id string) bool { _, ok := stored[id]; return ok || d.Loaded.Schema.Nodes[id] != nil }
+	if pr.override != nil {
+		err := sess.ExecuteOverride(ctx, *pr.override, rec)
+		var mismatch model.Errors
+		if errors.As(err, &mismatch) {
+			return overrideErrors(pr.overrideFrom, mismatch)
+		}
+		return err
+	}
 	return sess.Execute(ctx, pr.Plan, rec, postgres.ExecuteOptions{Declared: declared})
 }

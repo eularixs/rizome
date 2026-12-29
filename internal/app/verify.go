@@ -21,6 +21,7 @@ type VerifyResult struct {
 	Check     *CheckResult             `json:"check"`
 	Functions []postgres.FunctionIssue `json:"function_issues,omitempty"`
 	Profiles  []*profile.Resolution    `json:"profiles,omitempty"`
+	Overrides []string                 `json:"overrides_verified,omitempty"`
 	Errors    model.Errors             `json:"errors,omitempty"`
 }
 
@@ -37,6 +38,11 @@ func (p *Project) Verify(ctx context.Context, ref string) (*VerifyResult, model.
 	if len(errs) > 0 {
 		return nil, errs
 	}
+	verified, mismatches, errs := p.verifyOverrides(ctx, b)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	r.Overrides, r.Errors = verified, append(r.Errors, mismatches...)
 	issues, errs := p.CheckFunctions(ctx, b.Cur)
 	if len(errs) > 0 {
 		return nil, errs

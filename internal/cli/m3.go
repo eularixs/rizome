@@ -177,6 +177,9 @@ func verifyCmd(g *globals) *cobra.Command {
 				for _, is := range r.Functions {
 					fprintf(w, "  %s %s line %d: %s\n", is.Level, is.Node, is.Line, is.Message)
 				}
+				for _, slug := range r.Overrides {
+					fprintf(w, "override of %s: reaches the same end state on scratch\n", slug)
+				}
 				for _, pr := range r.Profiles {
 					fprintf(w, "profile %s: %d shipped, %d left out\n", pr.Profile, len(pr.Shipped), len(pr.LeftOut))
 				}
