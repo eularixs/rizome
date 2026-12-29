@@ -111,7 +111,7 @@ func (c *Catalog) readPrivileges(q func(string, func(*sql.Rows) error) error, co
 	}
 	err := q(`SELECT c.oid::bigint, `+aclList("c.relacl", "c.relowner")+`
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind IN ('r', 'v', 'm', 'S') AND `+userSchemas, func(r *sql.Rows) error {
+		WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S') AND `+userSchemas, func(r *sql.Rows) error {
 		p := &Privileges{}
 		if err := r.Scan(&p.oid, &p.ACL); err != nil {
 			return err
@@ -407,6 +407,9 @@ func privilegeFixes(before, after, to *Catalog, facts TargetFacts, note func(Haz
 		declared := facts.Declared[aspect+" "+id]
 		created := old == nil || old.oid != got.oid
 		var extra []string
+		if t := to.Tables[id]; t != nil && t.Parent != "" {
+			declared = facts.Declared["acl "+t.Parent] || facts.Declared["rls "+t.Parent]
+		}
 		if declared && created {
 			extra = facts.defaults(id)
 		}

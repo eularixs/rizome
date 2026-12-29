@@ -94,7 +94,9 @@ func renderHCL(t *graph.Tree, keep func(string) bool) string {
 		switch n.Kind {
 		case model.KindTable:
 			w.Open("table " + hclfile.Quote(strings.TrimPrefix(id, "table:")))
-			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"rls", q(str(def["rls"]))}, [2]string{"acl", q(str(def["acl"]))})
+			w.Attrs([2]string{"feature", q(n.Own)}, [2]string{"hash", q(n.Hash)}, [2]string{"rls", q(str(def["rls"]))}, [2]string{"acl", q(str(def["acl"]))},
+				[2]string{"partition_by", q(str(def["partition_by"]))}, [2]string{"partition_of", q(str(def["partition_of"]))},
+				[2]string{"bound", q(str(def["bound"]))})
 			for _, cid := range children[id] {
 				c := t.Nodes[cid]
 				cd := defMap(c)

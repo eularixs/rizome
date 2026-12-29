@@ -120,6 +120,9 @@ func MakePlan(ctx context.Context, from, to *TempDB, declared Declared, online m
 		}
 	}
 
+	if errs := partitionChanges(fromCat, toCat); len(errs) > 0 {
+		return nil, errs
+	}
 	kinds, errs := diffKinds(fromCat, toCat)
 	if len(errs) > 0 {
 		return nil, errs

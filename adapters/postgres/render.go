@@ -181,6 +181,12 @@ func (c *Catalog) renderNode(id string, keep func(string) bool, ann Annotations)
 			lines = append(lines, pre+"  CONSTRAINT "+QuoteIdent(k.Name)+" "+k.Def)
 		}
 		sql := "CREATE TABLE " + qname(t.Schema, t.Name) + " (\n" + strings.Join(lines, ",\n") + "\n)"
+		if p := c.Tables[t.Parent]; p != nil {
+			sql = "CREATE TABLE " + qname(t.Schema, t.Name) + " PARTITION OF " + qname(p.Schema, p.Name) + " " + t.Bound
+		}
+		if t.PartitionBy != "" {
+			sql += " PARTITION BY " + t.PartitionBy
+		}
 		if t.Options != "" {
 			sql += " WITH (" + t.Options + ")"
 		}

@@ -254,7 +254,7 @@ func TestObjectsPullRoundTrip(t *testing.T) {
 				}
 			}
 			all := strings.Join(warned, "\n")
-			for _, want := range []string{"composite type public.pair", "range type public.span", "partitioned table public.parts",
+			for _, want := range []string{"composite type public.pair", "range type public.span",
 				"partition public.parts_1", "rule keep", "aggregate total_of"} {
 				if !strings.Contains(all, want) {
 					t.Errorf("no warning for %s in\n%s", want, all)
@@ -270,7 +270,7 @@ func TestObjectsPullRoundTrip(t *testing.T) {
 				t.Fatalf("second pull changed %v (%v)", again.Changed, errs)
 			}
 			src, write := objectsProject(t)
-			write(objectsSQL(t) + "CREATE POLICY mine ON customer USING (true);\n")
+			write(objectsSQL(t) + "CREATE POLICY mine ON customer USING (true);\nCREATE TABLE parts (a int) PARTITION BY RANGE (a);\n")
 			want, errs := src.Load(ctx, src.WorkingTree())
 			if len(errs) > 0 {
 				t.Fatal(errs)

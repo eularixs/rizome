@@ -22,25 +22,30 @@ func (p *parser) table(c *cursor, st *model.Statement, all []token, anns []model
 		return false
 	}
 	open := c.peek()
+	if open.is("partition") {
+		return p.partition(c, st, s, name, anns)
+	}
 	if open.kind != tPunct || open.val != "(" {
-		p.fail(open, model.CodeUnsupportedStmt, "", "only CREATE TABLE name (columns ...) is supported",
-			"write the columns out; PARTITION OF, OF type and AS query are not supported in this release")
+		p.fail(open, model.CodeUnsupportedStmt, "", "only CREATE TABLE name (columns ...) or PARTITION OF is supported",
+			"write the columns out; OF type and AS query are not supported in this release")
 		return false
 	}
 	if _, ok := c.group(); !ok {
 		p.expected(open, "closing parenthesis")
 		return false
 	}
+	partitioned := false
 	for c.i < len(c.toks) {
-		if t := c.next(); t.is("inherits") || t.is("partition") {
-			p.fail(t, model.CodeUnsupportedStmt, "", strings.ToUpper(t.val)+" is not supported in this release",
-				"remove it")
+		t := c.next()
+		if t.is("inherits") {
+			p.fail(t, model.CodeUnsupportedStmt, "", "INHERITS is not supported in this release", "remove it")
 			return false
 		}
+		partitioned = partitioned || (t.is("partition") && c.accept("by"))
 	}
 
 	tableID := model.ID(model.KindTable, s, name, "")
-	tbl := &model.Node{ID: tableID, Kind: model.KindTable, Schema: s, Name: name, Pos: st.Pos}
+	tbl := &model.Node{ID: tableID, Kind: model.KindTable, Schema: s, Name: name, Pos: st.Pos, Partitioned: partitioned}
 	p.errs = append(p.errs, model.Apply(tbl, anns, model.TargetStatement)...)
 	st.Nodes = append(st.Nodes, tbl)
 

@@ -234,6 +234,14 @@ func (p *Project) Pull(ctx context.Context, db string, dryRun bool) (*PullResult
 	if err != nil {
 		return nil, Fail(CodeTargetDown, err.Error(), "")
 	}
+	unsupported = slices.DeleteFunc(unsupported, func(e *model.Error) bool {
+		for _, t := range live.Tables {
+			if t.Parent != "" && strings.HasPrefix(e.Msg, "partition "+postgres.QuoteIdent(t.Schema)+"."+postgres.QuoteIdent(t.Name)+" ") {
+				return true
+			}
+		}
+		return false
+	})
 	res := &PullResult{Warnings: append(seqWarns, unsupported...)}
 	files := map[string]string{}
 

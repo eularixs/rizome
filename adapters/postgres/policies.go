@@ -52,7 +52,7 @@ func (c *Catalog) readPolicies(q func(string, func(*sql.Rows) error) error, relO
 			return err
 		}
 		t := c.Tables[relOID[rel]]
-		if t == nil || !m.has("rls", t.ID) {
+		if t == nil || t.Parent != "" || !m.has("rls", t.ID) {
 			return nil
 		}
 		if err := json.Unmarshal([]byte(roles), &p.Roles); err != nil {

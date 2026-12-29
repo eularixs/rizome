@@ -46,6 +46,8 @@ type Catalog struct {
 type Table struct {
 	ID, Schema, Name, Options string
 	RLS                       string
+	PartitionBy               string
+	Parent, Bound             string
 	Columns                   []*Column
 	Constraints               []*Constraint // table-level constraint and fk nodes
 }
@@ -222,20 +224,31 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 	// Tables and views.
 	relOID := map[int64]string{}
 	err = q(`SELECT c.oid::bigint, c.relkind::text, n.nspname, c.relname, coalesce(array_to_string(c.reloptions, ','), ''),
-		c.relrowsecurity, c.relforcerowsecurity
+		c.relrowsecurity, c.relforcerowsecurity,
+		CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) ELSE '' END, coalesce(pg_get_expr(c.relpartbound, c.oid), ''),
+		coalesce(pn.nspname, ''), coalesce(pc.relname, '')
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind IN ('r', 'v', 'm') AND NOT c.relispartition AND `+userSchemas+` AND `+notExtMember("pg_class", "c.oid")+`
+		LEFT JOIN pg_inherits i ON i.inhrelid = c.oid AND c.relispartition
+		LEFT JOIN pg_class pc ON pc.oid = i.inhparent LEFT JOIN pg_namespace pn ON pn.oid = pc.relnamespace
+		WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT (c.relispartition AND c.relkind = 'p')
+		AND `+userSchemas+` AND `+notExtMember("pg_class", "c.oid")+`
 		ORDER BY 3, 4`, func(r *sql.Rows) error {
 		var oid int64
-		var kind, schema, name, opts string
+		var kind, schema, name, opts, by, bound, parentSchema, parentName string
 		var rls, forced bool
-		if err := r.Scan(&oid, &kind, &schema, &name, &opts, &rls, &forced); err != nil {
+		if err := r.Scan(&oid, &kind, &schema, &name, &opts, &rls, &forced, &by, &bound, &parentSchema, &parentName); err != nil {
 			return err
 		}
 		switch kind {
-		case "r":
+		case "r", "p":
 			t := &Table{ID: model.ID(model.KindTable, schema, name, ""), Schema: schema, Name: name, Options: opts,
-				RLS: rlsState(rls, forced)}
+				RLS: rlsState(rls, forced), PartitionBy: by, Bound: bound}
+			if parentName != "" {
+				t.Parent = model.ID(model.KindTable, parentSchema, parentName, "")
+				if declared == nil || !declared(t.ID) {
+					return nil
+				}
+			}
 			c.Tables[t.ID] = t
 			relOID[oid] = t.ID
 		case "m":
@@ -271,7 +284,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 			WHERE dp.classid = 'pg_class'::regclass AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid = a.attrelid
 			AND dp.refobjsubid = a.attnum AND dp.deptype = 'a'
 			AND pg_get_expr(d.adbin, d.adrelid) = 'nextval(' || quote_literal(s.oid::regclass::text) || '::regclass)') sq ON true
-		WHERE c.relkind IN ('r', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped AND `+userSchemas+`
+		WHERE c.relkind IN ('r', 'p', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped AND `+userSchemas+`
 		ORDER BY 1, 2`, func(r *sql.Rows) error {
 		var rel int64
 		col := &Column{}
@@ -280,6 +293,9 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 		}
 		owner := relOID[rel]
 		if t := c.Tables[owner]; t != nil {
+			if t.Parent != "" {
+				return nil
+			}
 			col.Table = t.ID
 			col.ID = model.ID(model.KindColumn, t.Schema, t.Name, col.Name)
 			t.Columns = append(t.Columns, col)
@@ -301,7 +317,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 	err = q(`SELECT co.oid::bigint, co.conrelid::bigint, co.conname, co.contype::text, pg_get_constraintdef(co.oid, true),
 		coalesce(array_length(co.conkey, 1), 0), coalesce(co.conkey[1], 0), co.conindid::bigint, coalesce(array_to_string(co.conkey, ','), '')
 		FROM pg_constraint co JOIN pg_class c ON c.oid = co.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE co.contype IN ('p', 'u', 'c', 'x', 'f') AND c.relkind = 'r' AND `+userSchemas+`
+		WHERE co.contype IN ('p', 'u', 'c', 'x', 'f') AND c.relkind IN ('r', 'p') AND co.conparentid = 0 AND `+userSchemas+`
 		ORDER BY 2, 3`, func(r *sql.Rows) error {
 		var oid, rel, idx int64
 		k := &Constraint{}
@@ -316,7 +332,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 			}
 		}
 		t := c.Tables[relOID[rel]]
-		if t == nil {
+		if t == nil || t.Parent != "" {
 			return nil
 		}
 		k.Table = t.ID
@@ -355,7 +371,8 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 	err = q(`SELECT i.indexrelid::bigint, i.indrelid::bigint, n.nspname, ic.relname, pg_get_indexdef(i.indexrelid), i.indisvalid
 		FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_namespace n ON n.oid = ic.relnamespace
 		JOIN pg_class tc ON tc.oid = i.indrelid
-		WHERE tc.relkind IN ('r', 'm') AND `+userSchemas+`
+		WHERE tc.relkind IN ('r', 'p', 'm') AND `+userSchemas+`
+		  AND NOT EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = i.indexrelid)
 		  AND NOT EXISTS (SELECT 1 FROM pg_constraint co WHERE co.conindid = i.indexrelid AND co.conrelid = i.indrelid AND co.contype IN ('p', 'u', 'x'))
 		ORDER BY 3, 4`, func(r *sql.Rows) error {
 		var oid, rel int64
@@ -364,8 +381,12 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 		if err := r.Scan(&oid, &rel, &schema, &name, &ix.Def, &ix.Valid); err != nil {
 			return err
 		}
-		if c.Tables[relOID[rel]] == nil && c.Matviews[relOID[rel]] == nil {
+		t := c.Tables[relOID[rel]]
+		if (t == nil && c.Matviews[relOID[rel]] == nil) || (t != nil && t.Parent != "") {
 			return nil
+		}
+		if t != nil && t.PartitionBy != "" {
+			ix.Def = strings.Replace(ix.Def, " ON ONLY ", " ON ", 1)
 		}
 		ix.ID = model.ID(model.KindIndex, schema, name, "")
 		ix.Table = relOID[rel]
@@ -437,7 +458,7 @@ func readCatalog(ctx context.Context, conn queryer, declared Declared, managed M
 			return err
 		}
 		t := c.Tables[relOID[tg.tableOID]]
-		if t == nil {
+		if t == nil || t.Parent != "" {
 			return nil
 		}
 		tg.ID = model.ID(model.KindTrigger, t.Schema, t.Name, name)
@@ -623,6 +644,13 @@ func (c *Catalog) buildNodes() {
 		table := map[string]any{"options": t.Options}
 		if t.RLS != "" {
 			table["rls"] = t.RLS
+		}
+		if t.PartitionBy != "" {
+			table["partition_by"] = t.PartitionBy
+		}
+		if t.Parent != "" {
+			table["partition_of"], table["bound"] = t.Parent, t.Bound
+			g.Use(t.ID, t.Parent)
 		}
 		add(t.ID, model.KindTable, table, map[string]string{})
 		for _, col := range t.Columns {

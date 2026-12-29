@@ -47,6 +47,7 @@ func ParseDir(fsys fs.FS, dir string) (*model.Schema, error) {
 	}
 	adoptMatviewIndexes(s)
 	errs = append(errs, CheckGrants(s)...)
+	errs = append(errs, checkPartitions(s)...)
 	errs = append(errs, s.CheckRenames()...)
 	if len(errs) > 0 {
 		return s, errs

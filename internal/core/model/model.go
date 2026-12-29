@@ -76,6 +76,8 @@ type Node struct {
 	Gates       []Requirement
 	RenamedFrom string
 	Roles       []string
+	Partitioned bool
+	PartitionOf string
 
 	// Stmt is the statement that creates this node. Columns and constraints
 	// share their table's statement.
