@@ -572,3 +572,33 @@ func TestExpandSuggestAndCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestExpandAnnotationRunsNoQuery(t *testing.T) {
+	root, p, url := expandProject(t, "18", refusalBase, "")
+	for text, want := range map[string]string{
+		"from ) AS (SELECT 1/0":                                  "the type is not valid",
+		"from integer); SELECT 1/0; --":                          "the type is not valid",
+		"from integer using n) STORED, x int DEFAULT (1":         "the expression is not valid",
+		"from numeric(10,2) using n::bigint":                     "",
+		"from text[] using cardinality(n)::bigint":               "",
+		"from text using replace(n, ')', '(')::bigint":           "",
+		"from integer using CASE WHEN (n > 0) THEN n ELSE 0 END": "",
+	} {
+		put(t, root, "schema/account.sql", "CREATE TABLE account (\n  id int PRIMARY KEY,\n  -- @rizome:expand "+text+"\n  n bigint\n);\n")
+		l, errs := p.Load(context.Background(), p.WorkingTree())
+		if len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		got := p.checkExpand(context.Background(), l)
+		if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || got[0].Msg != "@rizome:expand: "+want) {
+			t.Errorf("check %q: %v", text, got)
+		}
+		if want == "" {
+			continue
+		}
+		r, errs := p.Plan(context.Background(), expandOptions(url))
+		if len(errs) > 0 || len(r.Errors) != 1 || r.Errors[0].Code != postgres.CodeExpandRefused || !strings.HasSuffix(r.Errors[0].Msg, want) {
+			t.Errorf("plan %q: %v %+v", text, errs, r)
+		}
+	}
+}

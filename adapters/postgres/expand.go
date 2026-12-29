@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -623,7 +624,36 @@ func InspectColumn(ctx context.Context, db *sql.DB, cat *Catalog, c ExpandColumn
 	return f, f.restore(ctx, conn, cat)
 }
 
+func enclosed(text string) bool {
+	toks, lexErr := lex(text)
+	if lexErr != nil || strings.Contains(text, "\r") {
+		return false
+	}
+	depth, code := 0, false
+	for _, t := range toks {
+		code = code || t.kind != tComment
+		if t.kind != tPunct {
+			continue
+		}
+		switch t.val {
+		case "(":
+			depth++
+		case ")":
+			depth--
+		case ";":
+			return false
+		}
+		if depth < 0 {
+			return false
+		}
+	}
+	return code && depth == 0
+}
+
 func CanonicalType(ctx context.Context, db *sql.DB, typ string) (string, error) {
+	if !enclosed(typ) {
+		return "", errors.New("the type is not valid")
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -641,6 +671,9 @@ func CanonicalType(ctx context.Context, db *sql.DB, typ string) (string, error) 
 }
 
 func Conversion(ctx context.Context, db *sql.DB, c ExpandColumn) (string, error) {
+	if c.Using != "" && !enclosed(c.Using) {
+		return "", errors.New("the expression is not valid")
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
