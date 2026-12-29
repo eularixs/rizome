@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sinascience/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/model"
 )
 
 // Tree is the hashed view of one schema tree (a ref or the working tree).

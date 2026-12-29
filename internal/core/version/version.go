@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sinascience/rizome/internal/core/hclfile"
+	"github.com/eularixs/rizome/internal/core/hclfile"
 )
 
 // Version pins every node of a profile to its migration hash (VR-1).

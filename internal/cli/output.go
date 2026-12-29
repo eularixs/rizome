@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/sinascience/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/model"
 )
 
 // Exit codes.

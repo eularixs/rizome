@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sinascience/rizome/internal/core/graph"
-	"github.com/sinascience/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/graph"
+	"github.com/eularixs/rizome/internal/core/model"
 )
 
 func tree() *graph.Tree {

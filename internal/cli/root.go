@@ -8,8 +8,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sinascience/rizome/internal/app"
-	"github.com/sinascience/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/app"
+	"github.com/eularixs/rizome/internal/core/model"
 	"github.com/spf13/cobra"
 )
 

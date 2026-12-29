@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sinascience/rizome/adapters/postgres"
-	"github.com/sinascience/rizome/internal/core/graph"
-	"github.com/sinascience/rizome/internal/core/hclfile"
-	"github.com/sinascience/rizome/internal/core/model"
-	"github.com/sinascience/rizome/internal/core/profile"
+	"github.com/eularixs/rizome/adapters/postgres"
+	"github.com/eularixs/rizome/internal/core/graph"
+	"github.com/eularixs/rizome/internal/core/hclfile"
+	"github.com/eularixs/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/profile"
 )
 
 // Render produces another view of the model (sql, hcl, mermaid-erd,

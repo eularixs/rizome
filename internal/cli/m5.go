@@ -6,9 +6,9 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/sinascience/rizome/adapters/postgres"
-	"github.com/sinascience/rizome/internal/app"
-	"github.com/sinascience/rizome/internal/core/model"
+	"github.com/eularixs/rizome/adapters/postgres"
+	"github.com/eularixs/rizome/internal/app"
+	"github.com/eularixs/rizome/internal/core/model"
 	"github.com/spf13/cobra"
 )
 

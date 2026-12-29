@@ -4,9 +4,9 @@ import (
 	"context"
 	"strings"
 
-	"github.com/sinascience/rizome/internal/core/changeset"
-	"github.com/sinascience/rizome/internal/core/graph"
-	"github.com/sinascience/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/changeset"
+	"github.com/eularixs/rizome/internal/core/graph"
+	"github.com/eularixs/rizome/internal/core/model"
 )
 
 // NodeCard is rizome show <node>.

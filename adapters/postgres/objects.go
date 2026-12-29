@@ -3,7 +3,7 @@ package postgres
 import (
 	"strings"
 
-	"github.com/sinascience/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/model"
 )
 
 // maxIdent is Postgres's NAMEDATALEN-1: longer generated names get truncated

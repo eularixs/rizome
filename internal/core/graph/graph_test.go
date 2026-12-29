@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sinascience/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/model"
 )
 
 func build(defs map[string]string, ifaces map[string]string, edges [][2]string) *Graph {

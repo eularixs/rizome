@@ -4,8 +4,8 @@ import (
 	"context"
 	"regexp"
 
-	"github.com/sinascience/rizome/internal/core/graph"
-	"github.com/sinascience/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/graph"
+	"github.com/eularixs/rizome/internal/core/model"
 )
 
 // Analysis is a schema built on a scratch database and read back.

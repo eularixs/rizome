@@ -1,4 +1,4 @@
-module github.com/sinascience/rizome/spike
+module github.com/eularixs/rizome/spike
 
 go 1.26.5
 

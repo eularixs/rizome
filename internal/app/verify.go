@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sinascience/rizome/adapters/postgres"
-	"github.com/sinascience/rizome/internal/core/model"
-	"github.com/sinascience/rizome/internal/core/profile"
+	"github.com/eularixs/rizome/adapters/postgres"
+	"github.com/eularixs/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/profile"
 )
 
 // Codes for verify.

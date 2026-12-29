@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/eularixs/rizome/internal/core/model"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sinascience/rizome/internal/core/model"
 )
 
 // Schemas that belong to rizome and are never part of a user schema.

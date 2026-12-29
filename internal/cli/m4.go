@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sinascience/rizome/internal/app"
+	"github.com/eularixs/rizome/internal/app"
 	"github.com/spf13/cobra"
 )
 

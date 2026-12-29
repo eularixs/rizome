@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing/fstest"
 
-	"github.com/sinascience/rizome/adapters/postgres"
-	"github.com/sinascience/rizome/internal/core/changeset"
-	"github.com/sinascience/rizome/internal/core/graph"
-	"github.com/sinascience/rizome/internal/core/model"
-	"github.com/sinascience/rizome/internal/core/state"
+	"github.com/eularixs/rizome/adapters/postgres"
+	"github.com/eularixs/rizome/internal/core/changeset"
+	"github.com/eularixs/rizome/internal/core/graph"
+	"github.com/eularixs/rizome/internal/core/model"
+	"github.com/eularixs/rizome/internal/core/state"
 )
 
 func (p *Project) openTarget(ctx context.Context, db string) (*postgres.Target, model.Errors) {

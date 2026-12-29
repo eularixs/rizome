@@ -11,12 +11,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sinascience/rizome/adapters/postgres"
-	"github.com/sinascience/rizome/internal/core/changeset"
-	"github.com/sinascience/rizome/internal/core/graph"
-	"github.com/sinascience/rizome/internal/core/profile"
-	"github.com/sinascience/rizome/internal/core/state"
-	"github.com/sinascience/rizome/internal/core/version"
+	"github.com/eularixs/rizome/adapters/postgres"
+	"github.com/eularixs/rizome/internal/core/changeset"
+	"github.com/eularixs/rizome/internal/core/graph"
+	"github.com/eularixs/rizome/internal/core/profile"
+	"github.com/eularixs/rizome/internal/core/state"
+	"github.com/eularixs/rizome/internal/core/version"
 	"github.com/testcontainers/testcontainers-go"
 	tcpg "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
