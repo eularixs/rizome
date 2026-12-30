@@ -1,5 +1,5 @@
 # Release on a version tag: static binaries on the GitHub release, plus the
-# rizome and rizome-scratch images on GHCR.
+# rizome-scratch images on GHCR.
 name: release
 on:
   push:
@@ -31,8 +31,6 @@ jobs:
       - name: Images
         run: |
           img=ghcr.io/${{ github.repository_owner }}
-          docker build --build-arg VERSION=${{ github.ref_name }} -t $img/rizome:${{ github.ref_name }} -t $img/rizome:latest .
-          docker push --all-tags $img/rizome
           for pg in 14 15 16 17 18; do
             docker build -t $img/rizome-scratch:$pg --build-arg PG=$pg - < adapters/postgres/scratch.Dockerfile
             docker push $img/rizome-scratch:$pg
