@@ -320,6 +320,8 @@ type registry struct {
 	http  *http.Client
 }
 
+const formType = "application/x-www-form-urlencoded"
+
 func newRegistry(r ociRef) *registry {
 	host := r.host
 	if host == "docker.io" {
@@ -338,6 +340,9 @@ func newRegistry(r ociRef) *registry {
 		}
 		if req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
 			req.Header.Del("Authorization")
+			if req.Method == http.MethodPost && via[0].Header.Get("Content-Type") == formType {
+				return errors.New("redirect to another host")
+			}
 		}
 		return nil
 	}}
@@ -432,7 +437,7 @@ func (c *registry) login(ctx context.Context, challenge string) model.Errors {
 		q.Set("grant_type", "refresh_token")
 		q.Set("refresh_token", cred.refresh)
 		q.Set("client_id", "rizome")
-		method, contentType, body = http.MethodPost, "application/x-www-form-urlencoded", []byte(q.Encode())
+		method, contentType, body = http.MethodPost, formType, []byte(q.Encode())
 	} else {
 		u.RawQuery = q.Encode()
 		if cred.user != "" {

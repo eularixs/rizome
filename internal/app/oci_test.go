@@ -361,6 +361,27 @@ func TestOCIUploadElsewhereGetsNoCredentials(t *testing.T) {
 	}
 }
 
+func TestOCIIdentityTokenStaysOnTheRealm(t *testing.T) {
+	leaked := false
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked = true }))
+	defer elsewhere.Close()
+	realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+"/token", http.StatusTemporaryRedirect)
+	}))
+	defer realm.Close()
+	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="`+realm.URL+`/token",service="reg"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer reg.Close()
+	host := strings.TrimPrefix(reg.URL, "http://")
+	isolateCredentials(t, `{"auths":{"`+host+`":{"identitytoken":"refresh me"}}}`)
+	_, errs := PullBundle(context.Background(), BundlePullOptions{Ref: host + "/r:v", Out: t.TempDir()})
+	if leaked || len(errs) != 1 || !strings.HasSuffix(errs[0].Msg, "redirect to another host") {
+		t.Fatalf("leaked %v: %v", leaked, errs)
+	}
+}
+
 func TestOCILayerBytes(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, "rizome.hcl", "a\n")
